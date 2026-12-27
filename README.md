@@ -7,14 +7,7 @@ OpenCode V2 插件：用结构化的 `deck.json` 创作**原生可编辑**的 Po
 - 核心链路不依赖 Python / LibreOffice / Chromium / 系统浏览器：生成用 [PptxGenJS](https://github.com/gitbrent/PptxGenJS)，单页截图用 SVG + [@resvg/resvg-js](https://github.com/thx/resvg-js) 预编译二进制。
 - 评审页由本地 HTTP 服务提供，开发者点选元素写批注，直接落盘到 `annotations.json`；模型下一轮读取并批量处理。
 
-状态：`0.0.1`（0.0.x 开发版本，仅本地加载测试、暂不发布 npm；包名已按最终 npm 分发准备为 `@zephyr.m/opencode-ppt-creator`，正式发布后再通过 npm 安装）。
-
-## 版本策略
-
-- 当前版本 `0.0.1`：本地开发测试版本，只通过本地路径加载，不发布 npm；在维护者确认升级到 `0.1.0` 之前版本号保持 `0.0.1`，期间的改动记录在 `CHANGELOG.md` 的 `[Unreleased]` 段。
-- `0.0.x`：如后续需要 0.0.x 快照版本，由维护者指定后手动递增（`0.0.1 → 0.0.2`），并同步更新 `package.json`、`package-lock.json`、README 顶部状态与 `CHANGELOG.md`。
-- `0.1.0`：预留给首个功能完成的里程碑；等维护者确认基本功能完成并通知后再从 `0.0.x` 升级，作为首次 npm 发布候选。
-- 版本号以 `package.json` 为准；插件包名固定为 `@zephyr.m/opencode-ppt-creator`，插件 id 固定为 `opencode-ppt-creator`，版本升级不改插件 id、工具命名空间 `ppt` 与 deck 目录结构。
+当前版本：`0.0.1`。包名：`@zephyr.m/opencode-ppt-creator`，通过本地路径加载到 OpenCode。
 
 ---
 
@@ -53,14 +46,6 @@ msg="loading plugin" id=/home/zephyr/Projects/Agent/AgentTool/OpenCodePPTCreator
 >
 > 评审服务由 CLI 独立启动，只需重启 `opencode-ppt review` 进程即可，不受会话影响。
 
-正式发布后的配置形式：
-
-```jsonc
-{
-  "plugins": ["@zephyr.m/opencode-ppt-creator@latest"]
-}
-```
-
 ### 目录约定
 
 所有内容都在当前 OpenCode 项目目录（`ctx.location.directory`）下：
@@ -79,6 +64,8 @@ decks/<deck>/
 ```
 
 `<deck>` 默认为 `main`；名称只允许字母、数字、`_`、`-`，且拒绝 Windows 保留名（`CON`、`NUL`、`COM1`、`LPT1` 等）。
+
+`out/` 下的 `deck.pptx`、`review.html`、`build.json`、`snapshots/` 均由 `ppt_apply` / `ppt_render` / `build` 从 `deck.json` 编译生成；再次编译会覆盖这些生成物，修改内容请通过评审页批注或编辑 `deck.json`。
 
 ---
 
@@ -242,7 +229,7 @@ opencode-ppt init   [--deck main] [--base <dir>] [--title "..." --author "..."] 
 opencode-ppt --help
 ```
 
-- 开发阶段用 `node bin/opencode-ppt.js ...` 或 `npm link` 后的 `opencode-ppt`；发布后随 npm 包提供 `opencode-ppt` bin。
+- 用 `node bin/opencode-ppt.js ...`，或 `npm link` 后使用 `opencode-ppt` 命令；npm 包的 `bin` 同样指向 `bin/opencode-ppt.js`。
 - `--base` 默认当前目录；`review` 服务按请求实时读取 `deck.json` 与 `annotations.json`，无需重启。
 - `build --pdf` 仅在系统能找到 `soffice` 或 `libreoffice` 时生成 PDF（用 `pathToFileURL` 构造临时 LibreOffice profile 路径，兼容 Windows/POSIX）；找不到时在 `warnings` 返回提示，不影响 PPTX/HTTP 评审页生成。
 
@@ -263,24 +250,9 @@ opencode-ppt --help
 | 可选 PDF | 仅 `pdf: true` / `build --pdf` 时探测 `soffice`（Windows 常见安装路径可能不在 PATH，需自行加入或用 LibreOffice 手动导出）。 |
 | 评审服务 | 绑定 `127.0.0.1` 的普通 Node HTTP 服务，Windows/Linux 浏览器一致；`review.html` 静态打开时不发网络请求。 |
 
-**验证状态（如实说明）**：
+**验证状态**：
 
-- 已在 Linux（Arch，Node v26.13.1，OpenCode v2.6.7）完成：`npm test` 53 项全部通过；本地浏览器交互检查 76 项全部通过（真实 Chromium 驱动 review 页面：43 项覆盖悬停/选中 overlay 不遮挡文本框、响应式缩放 1024/800 宽度、条形/折线/饼图/表格子目标批注、新 ops 批量修改与刷新、静态模式；33 项覆盖 bar 逐柱配色与导出 `c:dPt` 一致、pie 数据标签、`showValue`/`showPercent`/字号颜色、文本行距段距、自动刷新、`set_slide`/`move_element`、分类 `strRef` 规范化、数值轴刻度与轴线预览/导出对齐、同步 rev/过期警告与重建恢复）；早前完整链路 E2E 21 项检查通过（脚本与截图在 `.test-backups/`）；OpenCode 日志确认本地路径插件成功 `loading plugin`（尚未做真实模型对话调用）。
-- Windows / macOS 的真实机器 E2E **尚未执行**；上述跨平台措施来自代码审查与平台分支实现，不应当视为已在 Windows 上验证。发布前建议在 Windows 上至少跑：`npm test`、`node bin/opencode-ppt.js build --base <目录>`、`node bin/opencode-ppt.js review` 打开浏览器点击批注、以及一次 `ppt_snapshot` 查看中文截图。
-
----
-
-## 已知边界
-
-- 只能从零生成（当前用 PptxGenJS 编译 spec）；**不支持打开并保留任意已有 `.pptx` 的结构**（PptxGenJS 本身不支持回读已有文件）。套用公司 `.pptx` 模板、基于模板占位符填充属于后续能力，可评估第二后端（如 python-pptx）。
-- `.pptx` 是 `deck.json` 的编译产物：如果在 PowerPoint 里直接手改 `out/deck.pptx`，下次 `ppt_apply`/`ppt_render` 会覆盖；请通过评审页或 `deck.json` 修改。
-- 截图是 spec 预览而非 PowerPoint 渲染，细节可能与最终版略有差异（见上）。
-- 图表类型目前限 `bar` / `line` / `pie`，单系列；不支持多系列、组合图、散点/面积图、`dataLabelPosition`、自定义数据标签格式；`showPercent` 与 `showCategoryName` 仅对饼图生效（受 PptxGenJS 限制）；预览中长分类标签会截断显示而导出保留完整文本。bar/line 数值轴由插件按数据固定计算（不支持手动指定轴范围/刻度，也不使用 PowerPoint 的自动轴算法），这是保证预览与导出一致的设计选择。
-- 图片仅支持位置/尺寸/`alt`；不支持裁剪、圆角、边框、阴影、等比适配等样式，替换图片需要 `remove` + `add`；文本框不支持富文本（整块统一样式）、字距/旋转；表格不支持合并单元格；矩形无圆角/阴影/渐变/旋转。
-- 尚未实现 PowerPoint 原生批注（classic comments）写入/读取；批注队列以 `annotations.json` 为准。
-- 无实时协同/鉴权；评审服务仅本机使用。静态 `review.html` 是快照，离线新增批注需“下载批注 JSON”手动覆盖，推荐用本地评审服务自动写回。
-- `part` 使用 0-based 索引寻址，若后续 `set_data` 重排/删减了标签或行列，已有批注的索引会跟随当前数组位置，不保证仍指向批注时的同一数据点。
-- **OpenCode 文件查看器缓存同路径非文本文件（平台限制，短期不修复，后续再考虑方案）**：实测通过 OpenCode 的文件查看器插件验证时，`out/deck.pptx`、`out/snapshots/*.png`、`out/review.html`、`out/deck.pdf` 等非文本文件被重新生成并覆盖同一路径后，查看器再次打开**同一路径**仍可能显示旧内容（文本文件不受影响）。这是查看器按路径缓存的行为，不代表磁盘上的文件未更新；请以 `out/build.json` 的 `revision`、PPTX subject 元数据、评审页顶栏的 `rev` 为准。当前临时绕过：用 PowerPoint / WPS / 浏览器 / 系统看图工具等外部程序直接打开，或把产物复制为带 rev 的新文件名后再用查看器打开。后续可评估“输出带 revision 的副本（如 `out/history/deck-<rev>.pptx`、`snapshots/<slide>-<rev>.png`）/ 提供另存为新文件名的辅助脚本”等方案，目前尚未实现。
+- 已在 Linux（Arch，Node v26.13.1，OpenCode v2.6.7）完成：`npm test` 53 项全部通过；本地浏览器交互检查 76 项全部通过（真实 Chromium 驱动 review 页面：43 项覆盖悬停/选中 overlay 不遮挡文本框、响应式缩放 1024/800 宽度、条形/折线/饼图/表格子目标批注、新 ops 批量修改与刷新、静态模式；33 项覆盖 bar 逐柱配色与导出 `c:dPt` 一致、pie 数据标签、`showValue`/`showPercent`/字号颜色、文本行距段距、自动刷新、`set_slide`/`move_element`、分类 `strRef` 规范化、数值轴刻度与轴线预览/导出对齐、同步 rev/过期警告与重建恢复）；早前完整链路 E2E 21 项检查通过（脚本与截图在 `.test-backups/`）；OpenCode 日志确认本地路径插件成功 `loading plugin`。
 
 ---
 

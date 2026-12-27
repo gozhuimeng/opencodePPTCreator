@@ -8,8 +8,9 @@ node_modules/
 .idea/
 .vscode/
 
-# Local test backups (not part of the package)
+# Local test backups and local-only notes (not part of the package)
 .test-backups/
+docs/local/
 
 # Generated demo outputs (regenerate with the CLI or tools)
 examples/**/out/
