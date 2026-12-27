@@ -57,6 +57,23 @@ test("set_style accepts ids and rejects properties not allowed for the element t
   )
 })
 
+test("set_style requires exactly one target mode: id, ids, or selector", () => {
+  const spec = makeBaseSpec()
+  for (const op of [
+    { op: "set_style", id: "s01.title", ids: ["s02.title"], set: { bold: true } },
+    { op: "set_style", id: "s01.title", selector: { role: "title" }, set: { bold: true } },
+    { op: "set_style", ids: ["s01.title"], selector: { role: "title" }, set: { bold: true } },
+    { op: "set_style", id: "s01.title", ids: ["s02.title"], selector: { type: "text" }, set: { bold: true } },
+  ]) {
+    assert.throws(
+      () => applyOps(spec, [op]),
+      (error) => error instanceof DeckError && error.code === "INVALID_OP" && /set_style accepts only one of id, ids, or selector/.test(error.message),
+    )
+  }
+  assert.throws(() => applyOps(spec, [{ op: "set_style", set: { bold: true } }]), /set_style needs exactly one of id, ids, or selector/)
+  assert.equal(JSON.stringify(spec), JSON.stringify(makeBaseSpec())) // failures never mutate the input spec
+})
+
 test("a failing op aborts the whole batch with an indexed error", () => {
   const spec = makeBaseSpec()
   const before = JSON.stringify(spec)

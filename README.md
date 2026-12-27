@@ -113,7 +113,7 @@ decks/<deck>/
 
 - 一批 ops 要么全部成功，要么抛错且不写盘；错误信息带 `ops[i] <op>: ...` 或最终 spec 校验错误列表。
 - `set_style` 的 `set` 字段按元素类型白名单校验：`text`（fontSize/bold/italic/underline/color/align/valign/bullet/margin/fontFace/lineSpacing/lineSpacingMultiple/paraSpaceBefore/paraSpaceAfter）、`rect`（fill/line/lineWidth/transparency）、`table`（fontSize/color/fill/headerFill/headerColor）、`chart`（chartType/seriesName/showLegend/showValue/showPercent/showCategoryName/showSeriesName/chartColors/legendFontSize/dataLabelFontSize/legendColor/dataLabelColor）、`image`（alt）。
-- `selector` 支持 `{ slide?, type?, role? }`，可用一条 op 跨页批量改样式。
+- `selector` 支持 `{ slide?, type?, role? }`，可用一条 op 跨页批量改样式。`set_style` 的三种目标方式 `id` / `ids` / `selector` **只能且必须提供一个**，同时给多个会报错（不再静默忽略 `ids`）。
 - `set_theme` 改的是 token，所有引用该 token 的元素一起变。
 - `set_chart_point { id, index, value?, label? }` 只改图表某一个数据点的数值和/或类别文字（索引 0-based，`value` 为数字，`label` 为非空字符串或数字，至少给一个）；`set_table_cell { id, row, col, text }` 只改表格某一个单元格（0-based，表头行是 row 0）。它们与评审页的子目标 `part` 对应：`value:1` / `label:1` → `set_chart_point index:1`，`cell:2,1` → `set_table_cell row:2, col:1`。
 - `set_slide { slide, background?, notes? }`：只改页面属性，不重建元素/不丢批注；`background` 为颜色 token/hex，传 `null` 恢复主题背景，`notes` 为字符串。`move_element { id, index }`：把元素移动到所在页 `elements` 数组的最终 0-based 位置（0 = 最底层，最后 = 最上层），用于调整图层顺序。
@@ -235,33 +235,12 @@ opencode-ppt --help
 
 ---
 
-## 跨平台说明（Windows / Linux / macOS）
-
-核心设计尽量不引入平台差异：
-
-| 方面 | 处理方式 |
-|---|---|
-| 运行时 | 全部纯 Node.js ESM（打包后 `dist/index.js`、`dist/cli.js`），核心只依赖 `pptxgenjs` 与 `@resvg/resvg-js`；生成 PPTX、review.html、annotations 都不调用 shell。 |
-| 原生依赖 | `@resvg/resvg-js@2.6.2` 预编译覆盖 Windows x64 / ia32 / arm64、Linux x64(glibc/musl) / arm64 / arm、macOS x64 / arm64、Android；通过 npm optionalDependencies 自动选择。 |
-| 路径 | 工具与 CLI 输出使用相对 POSIX 路径（`decks/main/out/...`）；磁盘读写使用 `node:path`；图片 `path` 字段强制正斜杠相对路径并拒绝 `..`/盘符/反斜杠。 |
-| 文件名 | deck 名与 slide id（也用作 `out/snapshots/<slide>.png`）会拒绝 Windows 保留名 `CON/PRN/AUX/NUL/COM1-9/LPT1-9`（含带扩展名形式）和末尾 `.`/空格。 |
-| 字体 | 默认 `Microsoft YaHei`（Windows 自带）；Linux/macOS 截图时自动选择已安装的 sans CJK 字体（如 Noto Sans CJK SC / PingFang SC）。 |
-| 文件占用 | 写 `deck.json`/`annotations.json` 用“临时文件 + rename”原子替换；编译 `out/deck.pptx` 失败若为 `EBUSY/EPERM/EACCES`，会提示“文件可能被 PowerPoint/WPS/LibreOffice 占用，请关闭后重试”。 |
-| 可选 PDF | 仅 `pdf: true` / `build --pdf` 时探测 `soffice`（Windows 常见安装路径可能不在 PATH，需自行加入或用 LibreOffice 手动导出）。 |
-| 评审服务 | 绑定 `127.0.0.1` 的普通 Node HTTP 服务，Windows/Linux 浏览器一致；`review.html` 静态打开时不发网络请求。 |
-
-**验证状态**：
-
-- 已在 Linux（Arch，Node v26.13.1，OpenCode v2.6.7）完成：`npm test` 53 项全部通过；本地浏览器交互检查 76 项全部通过（真实 Chromium 驱动 review 页面：43 项覆盖悬停/选中 overlay 不遮挡文本框、响应式缩放 1024/800 宽度、条形/折线/饼图/表格子目标批注、新 ops 批量修改与刷新、静态模式；33 项覆盖 bar 逐柱配色与导出 `c:dPt` 一致、pie 数据标签、`showValue`/`showPercent`/字号颜色、文本行距段距、自动刷新、`set_slide`/`move_element`、分类 `strRef` 规范化、数值轴刻度与轴线预览/导出对齐、同步 rev/过期警告与重建恢复）；早前完整链路 E2E 21 项检查通过（脚本与截图在 `.test-backups/`）；OpenCode 日志确认本地路径插件成功 `loading plugin`。
-
----
-
 ## 开发与测试
 
 ```bash
 npm install
 npm run build      # esbuild 打包 src/plugin.js -> dist/index.js，src/cli.js -> dist/cli.js
-npm test           # node --test，53 项单元/集成测试（含数值轴算法、PPTX XML/图表选项校验、分类 strRef 规范化、文本行距、构建 rev/同步状态、review server API、子目标 part 校验、新 ops、PNG 截图）
+npm test           # node --test，55 项单元/集成测试（含数值轴算法、PPTX XML/图表选项校验、分类 strRef 规范化、文本行距、构建 rev/同步状态、review server API、子目标 part 校验、新 ops、PNG 截图）
 ```
 
 E2E 测试目录（本机）：`/home/zephyr/Projects/Agent/test/opencode-ppt-creator-test/`，当前只保留 `opencode.json`（本地绝对路径加载插件），可直接作为空白项目测试。此前生成的 `e2e.mjs`、`screenshots/`、`decks/main/out/` 已备份到本仓库 `.test-backups/opencode-ppt-creator-test-<日期>/`（已加入 `.gitignore`，内含 `BACKUP-NOTE.md` 恢复命令）；`e2e.mjs` 覆盖完整链路（工具 → PPTX → snapshot → 浏览器评审 → 静态回退 → CLI）。

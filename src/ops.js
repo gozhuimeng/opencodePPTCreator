@@ -143,6 +143,11 @@ function opSetGeometry(spec, op) {
 
 function opSetStyle(spec, op) {
   if (!isPlainObject(op.set) || Object.keys(op.set).length === 0) throw new Error("set must be a non-empty object of style properties")
+  const targetModes = ["id", "ids", "selector"].filter((key) => op[key] !== undefined)
+  if (targetModes.length === 0) throw new Error("set_style needs exactly one of id, ids, or selector")
+  if (targetModes.length > 1) {
+    throw new Error(`set_style accepts only one of id, ids, or selector (got: ${targetModes.join(", ")})`)
+  }
   const targets = resolveStyleTargets(spec, op)
   for (const { element } of targets) {
     for (const [key, value] of Object.entries(op.set)) {

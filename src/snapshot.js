@@ -503,7 +503,10 @@ function renderChartElement(element, theme, defs, resolveFont) {
         )
       }
       const label = labels[p.i] ?? ""
-      parts.push(textLineSvg({ text: label.length > 12 ? label.slice(0, 11) + "…" : label, x: p.px, y: labelY, fontPx: catFontPx, fill: axisColor, anchor: "middle", font }))
+      const labelText = label.length > 12 ? label.slice(0, 11) + "…" : label
+      // Edge labels anchor inward so they stay inside the chart box instead of being clipped by its clipPath.
+      const labelAnchor = points.length === 1 ? "middle" : p.i === 0 ? "start" : p.i === points.length - 1 ? "end" : "middle"
+      parts.push(textLineSvg({ text: labelText, x: p.px, y: labelY, fontPx: catFontPx, fill: axisColor, anchor: labelAnchor, font }))
     })
     return `<g clip-path="url(#${clipId})">${parts.join("")}</g>`
   }

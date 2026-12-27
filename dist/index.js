@@ -799,6 +799,11 @@ function opSetGeometry(spec, op) {
 }
 function opSetStyle(spec, op) {
   if (!isPlainObject(op.set) || Object.keys(op.set).length === 0) throw new Error("set must be a non-empty object of style properties");
+  const targetModes = ["id", "ids", "selector"].filter((key) => op[key] !== void 0);
+  if (targetModes.length === 0) throw new Error("set_style needs exactly one of id, ids, or selector");
+  if (targetModes.length > 1) {
+    throw new Error(`set_style accepts only one of id, ids, or selector (got: ${targetModes.join(", ")})`);
+  }
   const targets = resolveStyleTargets(spec, op);
   for (const { element } of targets) {
     for (const [key, value] of Object.entries(op.set)) {
@@ -3365,7 +3370,9 @@ function renderChartElement(element, theme, defs, resolveFont) {
         );
       }
       const label = labels[p.i] ?? "";
-      parts.push(textLineSvg({ text: label.length > 12 ? label.slice(0, 11) + "\u2026" : label, x: p.px, y: labelY, fontPx: catFontPx, fill: axisColor, anchor: "middle", font }));
+      const labelText = label.length > 12 ? label.slice(0, 11) + "\u2026" : label;
+      const labelAnchor = points.length === 1 ? "middle" : p.i === 0 ? "start" : p.i === points.length - 1 ? "end" : "middle";
+      parts.push(textLineSvg({ text: labelText, x: p.px, y: labelY, fontPx: catFontPx, fill: axisColor, anchor: labelAnchor, font }));
     });
     return `<g clip-path="url(#${clipId})">${parts.join("")}</g>`;
   }
@@ -3590,7 +3597,7 @@ Ops:
 - add { slide, element: <full element> }  |  remove { id }
 - set_text { id, text }  (text accepts string or string array)
 - set_geometry { id, x?, y?, w?, h? }  (inches)
-- set_style { id | ids: [...] | selector: { slide?, type?, role? }, set: {...} }  (selector updates EVERY matching element at once, e.g. all role="kpi"; allowed set keys by type: text=fontSize,bold,italic,underline,color,align,valign,bullet,margin,fontFace,lineSpacing,lineSpacingMultiple,paraSpaceBefore,paraSpaceAfter; rect=fill,line,lineWidth,transparency; table=fontSize,color,fill,headerFill,headerColor; chart=chartType,seriesName,showLegend,showValue,showPercent,showCategoryName,showSeriesName,chartColors,legendFontSize,dataLabelFontSize,legendColor,dataLabelColor; image=alt)
+- set_style { id | ids: [...] | selector: { slide?, type?, role? }, set: {...} }  (provide EXACTLY ONE of id / ids / selector; selector updates EVERY matching element at once, e.g. all role="kpi"; allowed set keys by type: text=fontSize,bold,italic,underline,color,align,valign,bullet,margin,fontFace,lineSpacing,lineSpacingMultiple,paraSpaceBefore,paraSpaceAfter; rect=fill,line,lineWidth,transparency; table=fontSize,color,fill,headerFill,headerColor; chart=chartType,seriesName,showLegend,showValue,showPercent,showCategoryName,showSeriesName,chartColors,legendFontSize,dataLabelFontSize,legendColor,dataLabelColor; image=alt)
 - set_data { id, rows?|colW?|rowH? (table); labels?|values?|seriesName? (chart) }
 - set_chart_point { id (chart), index (0-based), value?, label? }  (change ONE data point's value and/or category label; use this for annotations whose part is "value:<index>" or "label:<index>", e.g. part "value:1" -> index 1)
 - set_table_cell { id (table), row, col, text }  (change ONE cell, 0-based; header row is 0; use for annotations whose part is "cell:<row>,<col>")

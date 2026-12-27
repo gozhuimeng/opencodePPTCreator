@@ -113,6 +113,25 @@ function checkAxisTicks(svg) {
   assert.ok(svg.includes('stroke-width="1"') && svg.includes(">50</text>"))
 }
 
+test("line chart first/last category labels anchor inward so they are not clipped", async () => {
+  const dir = await makeTempDir()
+  const spec = makeBaseSpec()
+  const chart = spec.slides[1].elements.find((e) => e.id === "s02.chart")
+  Object.assign(chart, { chartType: "line", labels: ["7月", "8月", "12月"], values: [10, 20, 15] })
+  const svg = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  const attrsFor = (label) => {
+    const match = new RegExp(`<text ([^>]*)>${label}</text>`).exec(svg)
+    assert.ok(match, `missing label ${label}`)
+    return match[1]
+  }
+  const first = attrsFor("7月")
+  const middle = attrsFor("8月")
+  const last = attrsFor("12月")
+  assert.ok(!first.includes("text-anchor="), "first label should use the default start anchor")
+  assert.ok(middle.includes('text-anchor="middle"'))
+  assert.ok(last.includes('text-anchor="end"'))
+})
+
 test("pie preview draws percent/value/category labels and respects legend/data label styling", async () => {
   const dir = await makeTempDir()
   const spec = makeBaseSpec()
