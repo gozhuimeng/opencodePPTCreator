@@ -16,6 +16,7 @@
 - **页面/图层 ops**：`set_slide { slide, background?, notes? }`（`background: null` 恢复主题背景）与 `move_element { id, index }`（0-based 图层位置），无需删页重建即可改封面背景/备注或调整元素叠放顺序。
 - **评审页自动刷新**：本地服务模式下每 2.5 秒轮询 `/api/state`，窗口重新聚焦/可见时也拉取；模型 `ppt_apply` / `resolve` 后自动更新内容与批注并保留当前选中/草稿；保留手动“刷新”按钮。
 - 插件加载日志 `[opencode-ppt-creator] loaded v0.0.1 (namespace ppt, 6 tools) from <dir>`，便于确认当前加载版本；`/favicon.ico` 返回 204 且页面使用内联空 favicon，消除控制台 404。
+- **预览/导出同步校验**：新增 `out/build.json`（`{ revision, builtAt, pluginVersion, slideCount, elementCount }`）；revision 为 `deck.json` 规范化后的 10 位 SHA-1，同时写入 PPTX subject 元数据与 review HTML。评审页顶栏显示 `rev xxxxxxxxxx · HH:MM · 与 PPTX 同步`；本地服务实时检查 `deck.json` 与 `build.json`/`out/deck.pptx` 是否一致，过期或缺少导出时显示红色 `已过期` 与顶部警告条；`/api/state` 新增 `build`、`currentRevision`、`stale` 字段；`ppt_apply`/`ppt_render`/CLI 返回 `revision`。
 - **图表/表格子目标批注（`part`）**：批注新增可选 `part` 字段——图表 `value:<index>` / `label:<index>`、表格 `cell:<row>,<col>`（0-based；`part` 需要同时提供 `target`）；批注工具、本地评审服务 API、`annotations.json` 全链路支持并校验格式/类型/越界，旧批注无 `part` 时兼容为元素级。
 - **精确编辑 ops**：`set_chart_point { id, index, value?, label? }` 与 `set_table_cell { id, row, col, text }`，与 `part` 一一对应，避免为改一个数值/单元格重写整组数据。
 - 评审页可点选子目标：柱状图柱体与数值文本（`value:i`）、类别标签（`label:i`）、折线图数据点与数值标签（`value:i`）、饼图扇区 SVG（`value:i`）、饼图图例（`label:i`）、表格单元格（`cell:r,c`）；侧栏显示子目标说明与“改选整个图表/表格”，快捷标签按子目标切换（改数值/改类别文字/改内容），批注列表显示子目标描述并可点击回到对应子目标。
@@ -35,7 +36,7 @@
 
 - 工具说明（`ppt_apply` / `ppt_annotations`）补充新 ops、`part` 约定、图表/文本新字段与图层顺序规则；`ppt_apply` 描述明确“背景矩形放在前景文字之前”。
 - 插件版本常量 `PLUGIN_VERSION` 由单测与 `package.json` 对齐，避免文档/版本漂移。
-- 测试：单元/集成测试 40 → 50 项；浏览器交互检查共 69 项（43 项评审页/子目标/缩放 + 26 项图表一致性/文本间距/自动刷新/新 ops），全部通过。
+- 测试：单元/集成测试 40 → 51 项；浏览器交互检查共 72 项（43 项评审页/子目标/缩放 + 29 项图表一致性/文本间距/自动刷新/新 ops/同步 rev 过期提示），全部通过。
 
 ### Remaining (not in this round)
 

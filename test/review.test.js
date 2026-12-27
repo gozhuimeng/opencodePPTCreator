@@ -54,6 +54,10 @@ test("generateReviewHtml embeds spec + annotations safely and ships valid client
   assert.ok(html.includes('<link rel="icon" href="data:,">'))
   assert.ok(html.includes(".pie-dlabels"))
   assert.ok(html.includes(".line-point"))
+  assert.ok(html.includes('id="build-badge"') && html.includes('id="sync-warning"') && html.includes(".sync-warning"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("renderBuildState"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("导出 rev "))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("与 PPTX 同步"))
   assert.ok(REVIEW_CLIENT_SCRIPT.includes("element.showPercent !== undefined ? element.showPercent === true : element.showValue !== true"))
   assert.ok(REVIEW_CLIENT_SCRIPT.includes("element.showValue !== false"))
   assert.ok(REVIEW_CLIENT_SCRIPT.includes("palette[i % palette.length]"))
@@ -62,6 +66,48 @@ test("generateReviewHtml embeds spec + annotations safely and ships valid client
   assert.ok(REVIEW_CLIENT_SCRIPT.includes("pollForUpdates"))
   assert.ok(REVIEW_CLIENT_SCRIPT.includes("setInterval(pollForUpdates, 2500)"))
   assert.ok(REVIEW_CLIENT_SCRIPT.includes("addEventListener(\"focus\", pollForUpdates)"))
+})
+
+test("review server reports deck/PPTX sync state and flags a stale export", async () => {
+  const baseDir = await makeTempDir()
+  const tools = Object.fromEntries(createDeckTools({ baseDir }).map((t) => [t.name, t]))
+  await tools.init.execute({ title: "Sync Test" }, {})
+  const spec = makeBaseSpec()
+  await tools.apply.execute({ ops: spec.slides.map((slide) => ({ op: "add_slide", slide })) }, {})
+  const paths = getDeckPaths(baseDir, "main")
+  const build = JSON.parse(await fs.readFile(paths.buildInfoPath, "utf8"))
+  const server = await createReviewServer({ baseDir, deck: "main", port: 0 })
+  try {
+    let state = await (await fetch(`${server.url}api/state`)).json()
+    assert.equal(state.stale, false)
+    assert.equal(state.build.revision, build.revision)
+    assert.equal(state.currentRevision, build.revision)
+    let embedded = embeddedData(await (await fetch(server.url)).text())
+    assert.equal(embedded.stale, false)
+    assert.equal(embedded.buildInfo.revision, build.revision)
+
+    // Simulate an external deck.json edit without rebuilding the PPTX.
+    const editedSpec = JSON.parse(await fs.readFile(paths.specPath, "utf8"))
+    editedSpec.meta.title = "Changed without rebuild"
+    await fs.writeFile(paths.specPath, JSON.stringify(editedSpec, null, 2))
+
+    state = await (await fetch(`${server.url}api/state`)).json()
+    assert.equal(state.stale, true)
+    assert.notEqual(state.currentRevision, build.revision)
+    assert.equal(state.build.revision, build.revision)
+    embedded = embeddedData(await (await fetch(server.url)).text())
+    assert.equal(embedded.stale, true)
+    assert.equal(embedded.currentRevision, state.currentRevision)
+
+    // Rebuilding with the CLI/tool clears the stale flag and produces a new revision.
+    const rendered = JSON.parse((await tools.render.execute({}, {})).content)
+    assert.equal(rendered.revision, state.currentRevision)
+    state = await (await fetch(`${server.url}api/state`)).json()
+    assert.equal(state.stale, false)
+    assert.equal(state.build.revision, state.currentRevision)
+  } finally {
+    await server.close()
+  }
 })
 
 test("review server persists part annotations and rejects invalid parts", async () => {

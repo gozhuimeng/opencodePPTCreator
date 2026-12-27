@@ -82,6 +82,7 @@ export async function main(argv = process.argv.slice(2)) {
       },
       slideCount: result.slideCount,
       elementCount: result.elementCount,
+      revision: result.revision ?? null,
       warnings: result.warnings,
     }
     process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)

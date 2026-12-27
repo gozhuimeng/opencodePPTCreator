@@ -4,16 +4,34 @@ import os from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
-import { compilePptx } from "./compiler.js"
-import { DEFAULT_DECK, PPTX_FILE } from "./constants.js"
+import { compilePptx, computeSpecRevision } from "./compiler.js"
+import { DEFAULT_DECK, PLUGIN_VERSION, PPTX_FILE } from "./constants.js"
 import { DeckError } from "./errors.js"
 import { generateReviewHtml } from "./review.js"
-import { loadAnnotations, loadSpec, writeTextAtomic } from "./store.js"
+import { loadAnnotations, loadSpec, writeJsonAtomic, writeTextAtomic } from "./store.js"
 
 const execFileAsync = promisify(execFile)
 
-export async function writeReviewHtml(paths, spec, annotationsDoc) {
-  const html = generateReviewHtml(spec, annotationsDoc, { assetBase: "../" })
+export async function readBuildInfo(paths) {
+  try {
+    const raw = JSON.parse(await fs.readFile(paths.buildInfoPath, "utf8"))
+    if (raw && typeof raw.revision === "string") return raw
+  } catch {
+    // missing or unreadable build.json -> treated as "not built"
+  }
+  return null
+}
+
+export async function writeReviewHtml(paths, spec, annotationsDoc, buildInfo) {
+  const info = buildInfo === undefined ? await readBuildInfo(paths) : buildInfo
+  const currentRevision = computeSpecRevision(spec)
+  const stale = !info || info.revision !== currentRevision
+  const html = generateReviewHtml(spec, annotationsDoc, {
+    assetBase: "../",
+    buildInfo: info ?? null,
+    currentRevision,
+    stale,
+  })
   await writeTextAtomic(paths.reviewPath, html)
   return paths.reviewPath
 }
@@ -41,12 +59,22 @@ export async function writeDeckOutputs({ paths, spec, annotationsDoc }) {
     }
     throw error
   }
-  const reviewPath = await writeReviewHtml(paths, spec, annotationsDoc)
+  const buildInfo = {
+    revision: compiled.revision,
+    builtAt: new Date().toISOString(),
+    pluginVersion: PLUGIN_VERSION,
+    slideCount: compiled.slideCount,
+    elementCount: compiled.elementCount,
+  }
+  const reviewPath = await writeReviewHtml(paths, spec, annotationsDoc, buildInfo)
+  await writeJsonAtomic(paths.buildInfoPath, buildInfo)
   return {
     pptxPath: paths.pptxPath,
     reviewPath,
     slideCount: compiled.slideCount,
     elementCount: compiled.elementCount,
+    revision: compiled.revision,
+    buildInfo,
   }
 }
 

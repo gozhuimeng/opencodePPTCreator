@@ -7,6 +7,8 @@ var ANNOTATIONS_VERSION = 1;
 var SLIDE_W = 13.333;
 var SLIDE_H = 7.5;
 var DEFAULT_DECK = "main";
+var PLUGIN_NAME = "@zephyr.m/opencode-ppt-creator";
+var PLUGIN_VERSION = "0.0.1";
 var DECKS_DIR = "decks";
 var OUT_DIR = "out";
 var PPTX_FILE = "deck.pptx";
@@ -225,6 +227,531 @@ function deleteAnnotation(doc, { id } = {}) {
   return { doc: next, annotation: removed };
 }
 
+// src/compiler.js
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import PptxGenJS from "pptxgenjs";
+import JSZip from "jszip";
+
+// src/color.js
+function isColorValue(value, theme) {
+  if (typeof value !== "string") return false;
+  if (HEX_RE.test(value)) return true;
+  return Object.prototype.hasOwnProperty.call(theme, value) && value !== "font" && typeof theme[value] === "string" && HEX_RE.test(theme[value]);
+}
+function resolveColor(value, theme) {
+  if (typeof value !== "string") throw new Error(`color value must be a string, got ${typeof value}`);
+  if (HEX_RE.test(value)) return value.toUpperCase();
+  const resolved = theme[value];
+  if (typeof resolved === "string" && HEX_RE.test(resolved)) return resolved.toUpperCase();
+  throw new Error(`unknown color ${JSON.stringify(value)}: expected 6-digit hex or a theme color token`);
+}
+
+// src/spec.js
+var ELEMENT_TYPE_SET = new Set(ELEMENT_TYPES);
+var CHART_TYPE_SET = new Set(CHART_TYPES);
+var ALIGN_SET = /* @__PURE__ */ new Set(["left", "center", "right"]);
+var VALIGN_SET = /* @__PURE__ */ new Set(["top", "middle", "bottom"]);
+var STYLE_KEYS = Object.freeze({
+  text: ["fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace", "lineSpacing", "lineSpacingMultiple", "paraSpaceBefore", "paraSpaceAfter"],
+  rect: ["fill", "line", "lineWidth", "transparency"],
+  table: ["fontSize", "color", "fill", "headerFill", "headerColor"],
+  chart: [
+    "chartType",
+    "seriesName",
+    "showLegend",
+    "showValue",
+    "showPercent",
+    "showCategoryName",
+    "showSeriesName",
+    "chartColors",
+    "legendFontSize",
+    "dataLabelFontSize",
+    "legendColor",
+    "dataLabelColor"
+  ],
+  image: ["alt"]
+});
+var COMMON_ELEMENT_KEYS = ["id", "type", "role", "x", "y", "w", "h"];
+var TYPE_KEYS = {
+  text: ["text", "fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace", "lineSpacing", "lineSpacingMultiple", "paraSpaceBefore", "paraSpaceAfter"],
+  rect: ["fill", "line", "lineWidth", "transparency"],
+  table: ["rows", "colW", "rowH", "fontSize", "color", "fill", "headerFill", "headerColor"],
+  chart: [
+    "chartType",
+    "labels",
+    "values",
+    "seriesName",
+    "showLegend",
+    "showValue",
+    "showPercent",
+    "showCategoryName",
+    "showSeriesName",
+    "chartColors",
+    "legendFontSize",
+    "dataLabelFontSize",
+    "legendColor",
+    "dataLabelColor"
+  ],
+  image: ["path", "data", "alt"]
+};
+var ALLOWED_ELEMENT_KEYS = Object.fromEntries(
+  ELEMENT_TYPES.map((type) => [type, /* @__PURE__ */ new Set([...COMMON_ELEMENT_KEYS, ...TYPE_KEYS[type]])])
+);
+var SLIDE_KEYS = /* @__PURE__ */ new Set(["id", "notes", "background", "elements"]);
+var META_KEYS = /* @__PURE__ */ new Set(["title", "author"]);
+var SPEC_KEYS = /* @__PURE__ */ new Set(["version", "meta", "theme", "slides"]);
+function createDeckSpec({ title = "Untitled deck", author = "" } = {}) {
+  const spec = {
+    version: SPEC_VERSION,
+    meta: { title, author },
+    theme: { ...DEFAULT_THEME },
+    slides: []
+  };
+  assertValidSpec(spec);
+  return spec;
+}
+function normalizeSpec(input) {
+  if (!isPlainObject(input)) return input;
+  const spec = cloneJson(input);
+  if (spec.version === void 0) spec.version = SPEC_VERSION;
+  if (spec.meta === void 0) spec.meta = { title: "Untitled deck", author: "" };
+  else if (isPlainObject(spec.meta)) spec.meta = { title: "Untitled deck", author: "", ...spec.meta };
+  if (isPlainObject(spec.theme)) spec.theme = { ...DEFAULT_THEME, ...spec.theme };
+  return spec;
+}
+function isSafeRelativePath(value) {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (value.includes("\\") || value.startsWith("/") || /^[A-Za-z]:/.test(value)) return false;
+  return value.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+function validateSpec(spec) {
+  const errors = [];
+  if (!isPlainObject(spec)) return ["spec must be an object"];
+  for (const key of Object.keys(spec)) {
+    if (!SPEC_KEYS.has(key)) errors.push(`spec: unknown property "${key}"`);
+  }
+  if (spec.version !== SPEC_VERSION) errors.push(`spec.version: must be ${SPEC_VERSION}`);
+  if (!isPlainObject(spec.meta)) {
+    errors.push("spec.meta: must be an object");
+  } else {
+    for (const key of Object.keys(spec.meta)) {
+      if (!META_KEYS.has(key)) errors.push(`spec.meta: unknown property "${key}"`);
+    }
+    if (typeof spec.meta.title !== "string" || spec.meta.title.length === 0) errors.push("spec.meta.title: must be a non-empty string");
+    if (typeof spec.meta.author !== "string") errors.push("spec.meta.author: must be a string");
+  }
+  const theme = {};
+  if (!isPlainObject(spec.theme)) {
+    errors.push("spec.theme: must be an object");
+  } else {
+    for (const [key, value] of Object.entries(spec.theme)) {
+      if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(key)) {
+        errors.push(`spec.theme.${key}: invalid token name`);
+        continue;
+      }
+      if (key === "font") {
+        if (typeof value !== "string" || value.length === 0) errors.push("spec.theme.font: must be a non-empty font name");
+        else theme.font = value;
+      } else if (typeof value !== "string" || !HEX_RE.test(value)) {
+        errors.push(`spec.theme.${key}: must be a 6-digit hex color like "1E293B"`);
+      } else {
+        theme[key] = value;
+      }
+    }
+    for (const required of ["bg", "fg"]) {
+      if (!(required in (spec.theme ?? {}))) errors.push(`spec.theme.${required}: required color token is missing`);
+    }
+  }
+  if (!Array.isArray(spec.slides)) {
+    errors.push("spec.slides: must be an array");
+    return errors;
+  }
+  const slideIds = /* @__PURE__ */ new Map();
+  const elementIds = /* @__PURE__ */ new Map();
+  spec.slides.forEach((slide, slideIndex) => {
+    const slidePath = `slides[${slideIndex}]`;
+    if (!isPlainObject(slide)) {
+      errors.push(`${slidePath}: must be an object`);
+      return;
+    }
+    for (const key of Object.keys(slide)) {
+      if (!SLIDE_KEYS.has(key)) errors.push(`${slidePath}: unknown property "${key}"`);
+    }
+    if (typeof slide.id !== "string" || !ID_RE.test(slide.id)) errors.push(`${slidePath}.id: must match ${ID_RE}`);
+    else if (isReservedWindowsName(slide.id)) {
+      errors.push(`${slidePath}.id: "${slide.id}" is a reserved or trailing-dot file name on Windows; use another slide id (it is also used for snapshot file names)`);
+    } else if (slideIds.has(slide.id)) errors.push(`${slidePath}.id: duplicate slide id "${slide.id}" (also at ${slideIds.get(slide.id)})`);
+    else slideIds.set(slide.id, slidePath);
+    if (slide.notes !== void 0 && typeof slide.notes !== "string") errors.push(`${slidePath}.notes: must be a string`);
+    if (slide.background !== void 0 && !isColorValue(slide.background, theme)) {
+      errors.push(`${slidePath}.background: must be 6-digit hex or a theme color token`);
+    }
+    if (!Array.isArray(slide.elements)) {
+      errors.push(`${slidePath}.elements: must be an array`);
+      return;
+    }
+    slide.elements.forEach((element, elementIndex) => {
+      validateElement(element, `${slidePath}.elements[${elementIndex}]`, errors, theme, elementIds);
+    });
+  });
+  return errors;
+}
+function validateElement(el, path6, errors, theme, elementIds) {
+  if (!isPlainObject(el)) {
+    errors.push(`${path6}: must be an object`);
+    return;
+  }
+  const allowed = ALLOWED_ELEMENT_KEYS[el.type];
+  if (!ELEMENT_TYPE_SET.has(el.type)) {
+    errors.push(`${path6}.type: must be one of ${ELEMENT_TYPES.join(", ")}`);
+    return;
+  }
+  for (const key of Object.keys(el)) {
+    if (!allowed.has(key)) errors.push(`${path6}: unknown property "${key}" for type "${el.type}"`);
+  }
+  if (typeof el.id !== "string" || !ID_RE.test(el.id)) {
+    errors.push(`${path6}.id: must match ${ID_RE}`);
+  } else if (elementIds.has(el.id)) {
+    errors.push(`${path6}.id: duplicate element id "${el.id}" (also at ${elementIds.get(el.id)})`);
+  } else {
+    elementIds.set(el.id, path6);
+  }
+  if (el.role !== void 0 && (typeof el.role !== "string" || !ROLE_RE.test(el.role))) {
+    errors.push(`${path6}.role: must match ${ROLE_RE}`);
+  }
+  const label = typeof el.id === "string" ? `[${el.id}]` : "";
+  for (const key of ["x", "y", "w", "h"]) {
+    if (!isFiniteNumber(el[key])) errors.push(`${path6}.${key}${label}: must be a finite number (inches)`);
+  }
+  if (isFiniteNumber(el.w) && el.w <= 0) errors.push(`${path6}.w${label}: must be > 0`);
+  if (isFiniteNumber(el.h) && el.h <= 0) errors.push(`${path6}.h${label}: must be > 0`);
+  if (isFiniteNumber(el.x) && isFiniteNumber(el.w) && (el.x < -1e-3 || el.x + el.w > SLIDE_W + 0.02)) {
+    errors.push(`${path6}${label}: x + w must stay within the ${SLIDE_W}in slide width (x=${el.x}, w=${el.w})`);
+  }
+  if (isFiniteNumber(el.y) && isFiniteNumber(el.h) && (el.y < -1e-3 || el.y + el.h > SLIDE_H + 0.02)) {
+    errors.push(`${path6}${label}: y + h must stay within the ${SLIDE_H}in slide height (y=${el.y}, h=${el.h})`);
+  }
+  const checkColor = (key, value) => {
+    if (value !== void 0 && !isColorValue(value, theme)) {
+      errors.push(`${path6}.${key}${label}: must be 6-digit hex or a theme color token`);
+    }
+  };
+  const checkBool = (key, value) => {
+    if (value !== void 0 && typeof value !== "boolean") errors.push(`${path6}.${key}${label}: must be a boolean`);
+  };
+  const checkNumberRange = (key, value, min, max) => {
+    if (value !== void 0 && (!isFiniteNumber(value) || value < min || value > max)) {
+      errors.push(`${path6}.${key}${label}: must be a number between ${min} and ${max}`);
+    }
+  };
+  if (el.type === "text") {
+    const textOk = typeof el.text === "string" && el.text.length > 0 || Array.isArray(el.text) && el.text.length > 0 && el.text.every((line) => typeof line === "string" && line.length > 0);
+    if (!textOk) errors.push(`${path6}.text${label}: must be a non-empty string or a non-empty array of non-empty strings`);
+    checkNumberRange("fontSize", el.fontSize, 6, 144);
+    checkNumberRange("margin", el.margin, 0, 1);
+    checkNumberRange("lineSpacing", el.lineSpacing, 1, 400);
+    checkNumberRange("lineSpacingMultiple", el.lineSpacingMultiple, 0.5, 5);
+    checkNumberRange("paraSpaceBefore", el.paraSpaceBefore, 0, 200);
+    checkNumberRange("paraSpaceAfter", el.paraSpaceAfter, 0, 200);
+    if (el.lineSpacing !== void 0 && el.lineSpacingMultiple !== void 0) {
+      errors.push(`${path6}${label}: use either lineSpacing (points) or lineSpacingMultiple (multiplier), not both`);
+    }
+    checkColor("color", el.color);
+    checkBool("bold", el.bold);
+    checkBool("italic", el.italic);
+    checkBool("underline", el.underline);
+    checkBool("bullet", el.bullet);
+    if (el.align !== void 0 && !ALIGN_SET.has(el.align)) errors.push(`${path6}.align${label}: must be left, center or right`);
+    if (el.valign !== void 0 && !VALIGN_SET.has(el.valign)) errors.push(`${path6}.valign${label}: must be top, middle or bottom`);
+    if (el.fontFace !== void 0 && (typeof el.fontFace !== "string" || el.fontFace.length === 0)) {
+      errors.push(`${path6}.fontFace${label}: must be a non-empty string`);
+    }
+  } else if (el.type === "rect") {
+    checkColor("fill", el.fill);
+    checkColor("line", el.line);
+    checkNumberRange("lineWidth", el.lineWidth, 0, 20);
+    checkNumberRange("transparency", el.transparency, 0, 100);
+  } else if (el.type === "table") {
+    validateTable(el, path6, label, errors, theme, checkColor, checkNumberRange);
+  } else if (el.type === "chart") {
+    validateChart(el, path6, label, errors, theme, checkColor, checkBool, checkNumberRange);
+  } else if (el.type === "image") {
+    const hasPath = el.path !== void 0;
+    const hasData = el.data !== void 0;
+    if (hasPath === hasData) errors.push(`${path6}${label}: image needs exactly one of "path" or "data"`);
+    if (hasPath && !isSafeRelativePath(el.path)) errors.push(`${path6}.path${label}: must be a safe relative path inside the deck directory`);
+    if (hasData && (typeof el.data !== "string" || !el.data.startsWith("data:image/"))) {
+      errors.push(`${path6}.data${label}: must be a data:image/... URI`);
+    }
+    if (el.alt !== void 0 && typeof el.alt !== "string") errors.push(`${path6}.alt${label}: must be a string`);
+  }
+}
+function validateTable(el, path6, label, errors, theme, checkColor, checkNumberRange) {
+  const rows = el.rows;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    errors.push(`${path6}.rows${label}: must be a non-empty array of rows`);
+  } else {
+    const cols = Array.isArray(rows[0]) ? rows[0].length : 0;
+    if (cols === 0) errors.push(`${path6}.rows${label}: first row must be a non-empty array`);
+    rows.forEach((row, rowIndex) => {
+      if (!Array.isArray(row) || row.length !== cols) {
+        errors.push(`${path6}.rows[${rowIndex}]${label}: must be an array with ${cols} cells`);
+        return;
+      }
+      row.forEach((cell, cellIndex) => {
+        if (!(typeof cell === "string" || isFiniteNumber(cell))) {
+          errors.push(`${path6}.rows[${rowIndex}][${cellIndex}]${label}: cell must be a string or number`);
+        }
+      });
+    });
+    if (el.colW !== void 0) {
+      if (!Array.isArray(el.colW) || el.colW.length !== cols || !el.colW.every((v) => isFiniteNumber(v) && v > 0)) {
+        errors.push(`${path6}.colW${label}: must be an array of ${cols} positive numbers`);
+      } else if (isFiniteNumber(el.w)) {
+        const sum = el.colW.reduce((total, value) => total + value, 0);
+        if (Math.abs(sum - el.w) > 0.26) {
+          errors.push(`${path6}.colW${label}: columns sum to ${sum.toFixed(2)}in but w is ${el.w}in (keep the sum within 0.25in of w)`);
+        }
+      }
+    }
+    if (Array.isArray(el.rowH)) {
+      if (el.rowH.length !== rows.length || !el.rowH.every((v) => isFiniteNumber(v) && v > 0)) {
+        errors.push(`${path6}.rowH${label}: must be an array of ${rows.length} positive numbers`);
+      }
+    } else if (el.rowH !== void 0) {
+      checkNumberRange("rowH", el.rowH, 0.05, 5);
+    }
+  }
+  checkNumberRange("fontSize", el.fontSize, 6, 72);
+  checkColor("color", el.color);
+  checkColor("fill", el.fill);
+  checkColor("headerFill", el.headerFill);
+  checkColor("headerColor", el.headerColor);
+}
+function validateChart(el, path6, label, errors, theme, checkColor, checkBool, checkNumberRange) {
+  if (!CHART_TYPE_SET.has(el.chartType)) errors.push(`${path6}.chartType${label}: must be one of ${CHART_TYPES.join(", ")}`);
+  const labelsOk = Array.isArray(el.labels) && el.labels.length > 0 && el.labels.every((v) => typeof v === "string" || isFiniteNumber(v));
+  const valuesOk = Array.isArray(el.values) && el.values.length > 0 && el.values.every(isFiniteNumber);
+  if (!labelsOk) errors.push(`${path6}.labels${label}: must be a non-empty array of strings or numbers`);
+  if (!valuesOk) errors.push(`${path6}.values${label}: must be a non-empty array of finite numbers`);
+  if (labelsOk && valuesOk && el.labels.length !== el.values.length) {
+    errors.push(`${path6}${label}: labels and values must have the same length (${el.labels.length} vs ${el.values.length})`);
+  }
+  if (el.seriesName !== void 0 && (typeof el.seriesName !== "string" || el.seriesName.length === 0)) {
+    errors.push(`${path6}.seriesName${label}: must be a non-empty string`);
+  }
+  checkBool("showLegend", el.showLegend);
+  checkBool("showValue", el.showValue);
+  checkBool("showPercent", el.showPercent);
+  checkBool("showCategoryName", el.showCategoryName);
+  checkBool("showSeriesName", el.showSeriesName);
+  checkNumberRange("legendFontSize", el.legendFontSize, 6, 72);
+  checkNumberRange("dataLabelFontSize", el.dataLabelFontSize, 6, 72);
+  checkColor("legendColor", el.legendColor);
+  checkColor("dataLabelColor", el.dataLabelColor);
+  if (el.chartColors !== void 0) {
+    if (!Array.isArray(el.chartColors) || el.chartColors.length === 0 || el.chartColors.length > 8) {
+      errors.push(`${path6}.chartColors${label}: must be an array of 1-8 colors`);
+    } else {
+      el.chartColors.forEach((c, i) => {
+        if (!isColorValue(c, theme)) errors.push(`${path6}.chartColors[${i}]${label}: must be 6-digit hex or a theme color token`);
+      });
+    }
+  }
+}
+function assertValidSpec(spec) {
+  const errors = validateSpec(spec);
+  if (errors.length > 0) {
+    throw new DeckError(`Invalid deck spec:
+- ${errors.join("\n- ")}`, { code: "INVALID_SPEC", details: { errors } });
+  }
+  return spec;
+}
+
+// src/compiler.js
+function computeSpecRevision(spec) {
+  const normalized = normalizeSpec(spec);
+  return createHash("sha1").update(JSON.stringify(normalized)).digest("hex").slice(0, 10);
+}
+async function compilePptx({ spec, deckDir, outPath }) {
+  const normalized = normalizeSpec(spec);
+  assertValidSpec(normalized);
+  const theme = normalized.theme;
+  const revision = computeSpecRevision(normalized);
+  const pptx = new PptxGenJS();
+  pptx.defineLayout({ name: "DECK_16X9", width: SLIDE_W, height: SLIDE_H });
+  pptx.layout = "DECK_16X9";
+  pptx.author = normalized.meta.author || "opencode-ppt-creator";
+  pptx.title = normalized.meta.title;
+  pptx.subject = `${normalized.meta.title} \xB7 rev ${revision} \xB7 ${PLUGIN_NAME} v${PLUGIN_VERSION}`;
+  let elementCount = 0;
+  for (const slideSpec of normalized.slides) {
+    const slide = pptx.addSlide();
+    slide.background = { color: resolveColor(slideSpec.background ?? "bg", theme) };
+    if (slideSpec.notes) slide.addNotes(slideSpec.notes);
+    for (const element of slideSpec.elements) {
+      compileElement({ pptx, slide, element, theme, deckDir });
+      elementCount += 1;
+    }
+  }
+  await fs.mkdir(path.dirname(outPath), { recursive: true });
+  await pptx.writeFile({ fileName: outPath });
+  await normalizeChartCategoryRefs(outPath);
+  return { outPath, slideCount: normalized.slides.length, elementCount, revision };
+}
+function baseProps(element) {
+  return { x: element.x, y: element.y, w: element.w, h: element.h, objectName: element.id };
+}
+var MULTI_LEVEL_CAT_RE = /<c:multiLvlStrRef>\s*<c:f>([\s\S]*?)<\/c:f>\s*<c:multiLvlStrCache>\s*<c:ptCount val="(\d+)"\s*\/>\s*<c:lvl>([\s\S]*?)<\/c:lvl>\s*<\/c:multiLvlStrCache>\s*<\/c:multiLvlStrRef>/g;
+async function normalizeChartCategoryRefs(pptxPath) {
+  const zip = await JSZip.loadAsync(await fs.readFile(pptxPath));
+  const chartFiles = Object.keys(zip.files).filter((name) => /^ppt\/charts\/chart\d+\.xml$/.test(name));
+  let changed = false;
+  for (const file of chartFiles) {
+    const xml = await zip.file(file).async("string");
+    const next = xml.replace(
+      MULTI_LEVEL_CAT_RE,
+      (_match, formula, count, points) => `<c:strRef><c:f>${formula}</c:f><c:strCache><c:ptCount val="${count}"/>${points}</c:strCache></c:strRef>`
+    );
+    if (next !== xml) {
+      zip.file(file, next);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  await fs.writeFile(pptxPath, buffer);
+}
+function compileElement({ pptx, slide, element, theme, deckDir }) {
+  switch (element.type) {
+    case "rect":
+      return compileRect({ pptx, slide, element, theme });
+    case "text":
+      return compileText({ slide, element, theme });
+    case "table":
+      return compileTable({ slide, element, theme });
+    case "chart":
+      return compileChart({ pptx, slide, element, theme });
+    case "image":
+      return compileImage({ slide, element, theme, deckDir });
+    default:
+      throw new DeckError(`Unsupported element type ${JSON.stringify(element.type)}`, { code: "UNSUPPORTED_TYPE" });
+  }
+}
+function compileRect({ pptx, slide, element, theme }) {
+  const fillColor = resolveColor(element.fill ?? "card", theme);
+  const lineColor = element.line ? resolveColor(element.line, theme) : fillColor;
+  const fill = { color: fillColor };
+  if (element.transparency !== void 0) fill.transparency = element.transparency;
+  const line = { color: lineColor, width: element.line ? element.lineWidth ?? 1 : 0 };
+  slide.addShape(pptx.ShapeType.rect, { ...baseProps(element), fill, line });
+}
+function compileText({ slide, element, theme }) {
+  const lines = Array.isArray(element.text) ? element.text : [element.text];
+  const useBullets = element.bullet === true;
+  const runs = lines.map((line) => ({
+    text: line,
+    options: {
+      bullet: useBullets ? { code: "2022", indent: 14 } : false,
+      breakLine: true
+    }
+  }));
+  const options = {
+    ...baseProps(element),
+    fontFace: element.fontFace ?? theme.font,
+    fontSize: element.fontSize ?? 16,
+    bold: element.bold === true,
+    italic: element.italic === true,
+    color: resolveColor(element.color ?? "fg", theme),
+    align: element.align ?? "left",
+    valign: element.valign ?? "top",
+    margin: element.margin ?? 0.04,
+    fit: "shrink"
+  };
+  if (element.lineSpacing !== void 0) options.lineSpacing = element.lineSpacing;
+  else if (element.lineSpacingMultiple !== void 0) options.lineSpacingMultiple = element.lineSpacingMultiple;
+  const paraSpaceBefore = element.paraSpaceBefore ?? 0;
+  const paraSpaceAfter = element.paraSpaceAfter ?? (useBullets ? 10 : 0);
+  if (paraSpaceBefore > 0) options.paraSpaceBefore = paraSpaceBefore;
+  if (paraSpaceAfter > 0) options.paraSpaceAfter = paraSpaceAfter;
+  if (element.underline === true) options.underline = { style: "sng" };
+  slide.addText(runs, options);
+}
+function compileTable({ slide, element, theme }) {
+  const cols = element.rows[0].length;
+  const colW = element.colW ?? Array.from({ length: cols }, () => element.w / cols);
+  const headerFill = resolveColor(element.headerFill ?? "accent", theme);
+  const headerColor = resolveColor(element.headerColor ?? "bg", theme);
+  const bodyFill = resolveColor(element.fill ?? "card", theme);
+  const bodyColor = resolveColor(element.color ?? "fg", theme);
+  const borderColor = resolveColor(theme.border ? "border" : "muted", theme);
+  const rows = element.rows.map(
+    (row, rowIndex) => row.map((cell) => {
+      const text = String(cell);
+      if (rowIndex !== 0) return { text, options: { color: bodyColor, fill: { color: bodyFill }, align: "left" } };
+      return { text, options: { bold: true, color: headerColor, fill: { color: headerFill }, align: "center" } };
+    })
+  );
+  slide.addTable(rows, {
+    ...baseProps(element),
+    colW,
+    rowH: element.rowH ?? 0.42,
+    fontFace: theme.font,
+    fontSize: element.fontSize ?? 12,
+    color: bodyColor,
+    fill: { color: bodyFill },
+    border: { type: "solid", pt: 0.5, color: borderColor },
+    margin: 0.05,
+    valign: "middle"
+  });
+}
+function compileChart({ pptx, slide, element, theme }) {
+  const chartTypeMap = { bar: pptx.ChartType.bar, line: pptx.ChartType.line, pie: pptx.ChartType.pie };
+  const chartType = chartTypeMap[element.chartType];
+  const data = [{ name: element.seriesName ?? element.id, labels: element.labels.map(String), values: element.values }];
+  const palette = (element.chartColors ?? CHART_PALETTE_TOKENS).map((token) => resolveColor(token, theme));
+  const isPie = element.chartType === "pie";
+  const showValue = isPie ? element.showValue === true : element.showValue ?? true;
+  const showPercent = isPie ? element.showPercent ?? (element.showValue === true ? false : true) : false;
+  const options = {
+    ...baseProps(element),
+    chartColors: palette,
+    showTitle: false,
+    showLegend: element.showLegend ?? isPie,
+    showValue,
+    showSerName: element.showSeriesName === true,
+    dataLabelColor: resolveColor(element.dataLabelColor ?? "fg", theme),
+    dataLabelFontSize: element.dataLabelFontSize ?? 10,
+    catAxisLabelColor: resolveColor("muted", theme),
+    valAxisLabelColor: resolveColor("muted", theme),
+    valGridLine: { style: "none" },
+    catGridLine: { style: "none" },
+    legendColor: resolveColor(element.legendColor ?? "fg", theme),
+    legendFontSize: element.legendFontSize ?? 10
+  };
+  if (isPie) {
+    options.showPercent = showPercent;
+    options.showLabel = element.showCategoryName === true;
+  }
+  slide.addChart(chartType, data, options);
+}
+function compileImage({ slide, element, theme, deckDir }) {
+  const props = { ...baseProps(element), altText: element.alt ?? element.id };
+  if (element.data) {
+    slide.addImage({ ...props, data: element.data });
+    return;
+  }
+  const resolvedDeckDir = path.resolve(deckDir);
+  const imagePath = path.resolve(resolvedDeckDir, element.path);
+  const relative = path.relative(resolvedDeckDir, imagePath);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new DeckError(`Image path for ${element.id} escapes the deck directory: ${element.path}`, { code: "INVALID_IMAGE_PATH" });
+  }
+  slide.addImage({ ...props, path: imagePath });
+}
+
 // src/review-client.js
 var REVIEW_CLIENT_SCRIPT = String.raw`
 (function () {
@@ -247,7 +774,10 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     partNodes: {},
     localSeq: 0,
     fingerprint: "",
-    polling: false
+    polling: false,
+    build: data.buildInfo || null,
+    currentRevision: data.currentRevision || null,
+    stale: data.stale === true
   };
 
   function $(sel) { return document.querySelector(sel); }
@@ -1002,6 +1532,42 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     });
   }
 
+  function formatShortTime(iso) {
+    try {
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return "";
+      return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    } catch (e) {
+      return "";
+    }
+  }
+  function renderBuildState() {
+    var badge = $("#build-badge");
+    var warn = $("#sync-warning");
+    if (!badge || !warn) return;
+    var b = state.build;
+    if (!b) {
+      badge.textContent = "尚未生成 PPTX";
+      badge.className = "build-badge stale";
+      warn.textContent = "⚠ 还没有可对照的 out/deck.pptx（缺少 out/build.json）。请让模型执行 ppt_apply，或运行 opencode-ppt build 后再导出检查。";
+      warn.classList.add("show");
+      return;
+    }
+    var time = b.builtAt ? formatShortTime(b.builtAt) : "";
+    if (state.stale) {
+      badge.textContent = "导出 rev " + b.revision + (time ? " · " + time : "") + " · 已过期";
+      badge.className = "build-badge stale";
+      warn.textContent = "⚠ 当前预览来自最新 deck.json（rev " + (state.currentRevision || "?") + "），而 out/deck.pptx 对应旧版本 rev " + b.revision + "（" + (b.builtAt || "未知时间") + "）。请让模型重新执行 ppt_apply，或运行 opencode-ppt build 后再对照导出。";
+      warn.classList.add("show");
+    } else {
+      badge.textContent = "rev " + b.revision + (time ? " · " + time : "") + " · 与 PPTX 同步";
+      badge.className = "build-badge ok";
+      warn.textContent = "";
+      warn.classList.remove("show");
+    }
+    badge.title = "out/deck.pptx 对应 deck.json rev " + b.revision + (b.builtAt ? "，构建于 " + b.builtAt : "") + (b.pluginVersion ? "，插件 v" + b.pluginVersion : "");
+  }
+
   function updateStats() {
     var slides = (state.spec.slides || []).length;
     var elements = 0;
@@ -1009,6 +1575,7 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     var open = state.annotations.filter(function (a) { return (a.status || "open") === "open"; }).length;
     $("#deck-title").textContent = (state.spec.meta && state.spec.meta.title) || "Untitled deck";
     $("#deck-stats").textContent = slides + " 页 · " + elements + " 个元素 · " + open + " 条未解决";
+    renderBuildState();
   }
 
   async function api(path, body) {
@@ -1105,15 +1672,28 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
-  function stateFingerprint(spec, annotations) {
-    return JSON.stringify({ spec: spec, annotations: annotations });
+  function stateFingerprint(spec, annotations, extra) {
+    return JSON.stringify({
+      spec: spec,
+      annotations: annotations,
+      buildRevision: extra && extra.build ? extra.build.revision : null,
+      builtAt: extra && extra.build ? extra.build.builtAt : null,
+      stale: !!(extra && extra.stale),
+      currentRevision: (extra && extra.currentRevision) || null
+    });
+  }
+  function currentExtra() {
+    return { build: state.build, stale: state.stale, currentRevision: state.currentRevision };
   }
   function syncFingerprint() {
-    state.fingerprint = stateFingerprint(state.spec, state.annotations);
+    state.fingerprint = stateFingerprint(state.spec, state.annotations, currentExtra());
   }
   function applyRemoteState(resp) {
     state.spec = resp.spec;
     state.annotations = (resp.annotations && resp.annotations.annotations) || [];
+    state.build = resp.build || null;
+    state.currentRevision = resp.currentRevision || null;
+    state.stale = resp.stale === true;
     if (!state.selected || !locateElement(state.selected)) {
       state.selected = null;
       state.selectedPart = null;
@@ -1135,10 +1715,14 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
       var resp = await api("/api/state");
       if (!resp || !resp.spec) return false;
       var incomingAnnotations = (resp.annotations && resp.annotations.annotations) || [];
-      var incomingFingerprint = stateFingerprint(resp.spec, incomingAnnotations);
+      var incomingFingerprint = stateFingerprint(resp.spec, incomingAnnotations, {
+        build: resp.build,
+        stale: resp.stale,
+        currentRevision: resp.currentRevision
+      });
       var changed = incomingFingerprint !== state.fingerprint;
       if (changed) {
-        applyRemoteState({ spec: resp.spec, annotations: resp.annotations });
+        applyRemoteState(resp);
         renderSlides();
         renderSidebar();
         setAnnotationFilter(state.filter);
@@ -1211,6 +1795,9 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
           state.served = true;
           state.spec = resp.spec;
           state.annotations = (resp.annotations && resp.annotations.annotations) || [];
+          state.build = resp.build || null;
+          state.currentRevision = resp.currentRevision || null;
+          state.stale = resp.stale === true;
           state.assetBase = "/assets/";
           syncFingerprint();
         }
@@ -1275,6 +1862,12 @@ button { font-family: inherit; }
 .status-pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
 .status-pill.served { background: #dcfce7; color: #166534; }
 .status-pill.static { background: #fef3c7; color: #92400e; }
+.build-badge { font-size: 12px; padding: 4px 10px; border-radius: 999px; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.build-badge.ok { background: #f1f5f9; color: #475569; }
+.build-badge.stale { background: #fee2e2; color: #b91c1c; font-weight: 600; }
+.sync-warning { display: none; max-width: 1672px; margin: 14px auto 0; padding: 10px 16px; border-radius: 10px; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; font-size: 13px; line-height: 1.55; }
+.sync-warning.show { display: block; }
+@media (max-width: 1720px) { .sync-warning { margin: 14px 24px 0; } }
 .btn {
   border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a;
   border-radius: 8px; padding: 7px 12px; font-size: 13px; cursor: pointer;
@@ -1440,8 +2033,8 @@ textarea { resize: vertical; min-height: 92px; line-height: 1.5; }
   .slide-notes { max-width: 100%; order: 3; flex-basis: 100%; }
 }
 `;
-function generateReviewHtml(spec, annotationsDoc, { assetBase = "../" } = {}) {
-  const data = { spec, annotations: annotationsDoc, assetBase };
+function generateReviewHtml(spec, annotationsDoc, { assetBase = "../", buildInfo = null, currentRevision = null, stale = false } = {}) {
+  const data = { spec, annotations: annotationsDoc, assetBase, buildInfo: buildInfo ?? null, currentRevision: currentRevision ?? null, stale: stale === true };
   const title = `${spec?.meta?.title || "Untitled deck"} \xB7 PPT \u6279\u6CE8\u8BC4\u5BA1`;
   return `<!doctype html>
 <html lang="zh-CN">
@@ -1460,10 +2053,12 @@ function generateReviewHtml(spec, annotationsDoc, { assetBase = "../" } = {}) {
     <div id="deck-stats" class="stats"></div>
   </div>
   <div class="spacer"></div>
+  <span id="build-badge" class="build-badge ok"></span>
   <span id="status-pill" class="status-pill static">\u6B63\u5728\u68C0\u6D4B\u8BC4\u5BA1\u670D\u52A1\u2026</span>
   <button id="refresh-deck" class="btn" type="button">\u5237\u65B0</button>
   <button id="download-json" class="btn" type="button">\u4E0B\u8F7D\u6279\u6CE8 JSON</button>
 </header>
+<div id="sync-warning" class="sync-warning"></div>
 <main class="layout">
   <div id="slides" class="slides-pane"></div>
   <aside class="sidebar">
@@ -1521,525 +2116,6 @@ import path3 from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-// src/compiler.js
-import fs from "node:fs/promises";
-import path from "node:path";
-import PptxGenJS from "pptxgenjs";
-import JSZip from "jszip";
-
-// src/color.js
-function isColorValue(value, theme) {
-  if (typeof value !== "string") return false;
-  if (HEX_RE.test(value)) return true;
-  return Object.prototype.hasOwnProperty.call(theme, value) && value !== "font" && typeof theme[value] === "string" && HEX_RE.test(theme[value]);
-}
-function resolveColor(value, theme) {
-  if (typeof value !== "string") throw new Error(`color value must be a string, got ${typeof value}`);
-  if (HEX_RE.test(value)) return value.toUpperCase();
-  const resolved = theme[value];
-  if (typeof resolved === "string" && HEX_RE.test(resolved)) return resolved.toUpperCase();
-  throw new Error(`unknown color ${JSON.stringify(value)}: expected 6-digit hex or a theme color token`);
-}
-
-// src/spec.js
-var ELEMENT_TYPE_SET = new Set(ELEMENT_TYPES);
-var CHART_TYPE_SET = new Set(CHART_TYPES);
-var ALIGN_SET = /* @__PURE__ */ new Set(["left", "center", "right"]);
-var VALIGN_SET = /* @__PURE__ */ new Set(["top", "middle", "bottom"]);
-var STYLE_KEYS = Object.freeze({
-  text: ["fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace", "lineSpacing", "lineSpacingMultiple", "paraSpaceBefore", "paraSpaceAfter"],
-  rect: ["fill", "line", "lineWidth", "transparency"],
-  table: ["fontSize", "color", "fill", "headerFill", "headerColor"],
-  chart: [
-    "chartType",
-    "seriesName",
-    "showLegend",
-    "showValue",
-    "showPercent",
-    "showCategoryName",
-    "showSeriesName",
-    "chartColors",
-    "legendFontSize",
-    "dataLabelFontSize",
-    "legendColor",
-    "dataLabelColor"
-  ],
-  image: ["alt"]
-});
-var COMMON_ELEMENT_KEYS = ["id", "type", "role", "x", "y", "w", "h"];
-var TYPE_KEYS = {
-  text: ["text", "fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace", "lineSpacing", "lineSpacingMultiple", "paraSpaceBefore", "paraSpaceAfter"],
-  rect: ["fill", "line", "lineWidth", "transparency"],
-  table: ["rows", "colW", "rowH", "fontSize", "color", "fill", "headerFill", "headerColor"],
-  chart: [
-    "chartType",
-    "labels",
-    "values",
-    "seriesName",
-    "showLegend",
-    "showValue",
-    "showPercent",
-    "showCategoryName",
-    "showSeriesName",
-    "chartColors",
-    "legendFontSize",
-    "dataLabelFontSize",
-    "legendColor",
-    "dataLabelColor"
-  ],
-  image: ["path", "data", "alt"]
-};
-var ALLOWED_ELEMENT_KEYS = Object.fromEntries(
-  ELEMENT_TYPES.map((type) => [type, /* @__PURE__ */ new Set([...COMMON_ELEMENT_KEYS, ...TYPE_KEYS[type]])])
-);
-var SLIDE_KEYS = /* @__PURE__ */ new Set(["id", "notes", "background", "elements"]);
-var META_KEYS = /* @__PURE__ */ new Set(["title", "author"]);
-var SPEC_KEYS = /* @__PURE__ */ new Set(["version", "meta", "theme", "slides"]);
-function createDeckSpec({ title = "Untitled deck", author = "" } = {}) {
-  const spec = {
-    version: SPEC_VERSION,
-    meta: { title, author },
-    theme: { ...DEFAULT_THEME },
-    slides: []
-  };
-  assertValidSpec(spec);
-  return spec;
-}
-function normalizeSpec(input) {
-  if (!isPlainObject(input)) return input;
-  const spec = cloneJson(input);
-  if (spec.version === void 0) spec.version = SPEC_VERSION;
-  if (spec.meta === void 0) spec.meta = { title: "Untitled deck", author: "" };
-  else if (isPlainObject(spec.meta)) spec.meta = { title: "Untitled deck", author: "", ...spec.meta };
-  if (isPlainObject(spec.theme)) spec.theme = { ...DEFAULT_THEME, ...spec.theme };
-  return spec;
-}
-function isSafeRelativePath(value) {
-  if (typeof value !== "string" || value.length === 0) return false;
-  if (value.includes("\\") || value.startsWith("/") || /^[A-Za-z]:/.test(value)) return false;
-  return value.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
-}
-function validateSpec(spec) {
-  const errors = [];
-  if (!isPlainObject(spec)) return ["spec must be an object"];
-  for (const key of Object.keys(spec)) {
-    if (!SPEC_KEYS.has(key)) errors.push(`spec: unknown property "${key}"`);
-  }
-  if (spec.version !== SPEC_VERSION) errors.push(`spec.version: must be ${SPEC_VERSION}`);
-  if (!isPlainObject(spec.meta)) {
-    errors.push("spec.meta: must be an object");
-  } else {
-    for (const key of Object.keys(spec.meta)) {
-      if (!META_KEYS.has(key)) errors.push(`spec.meta: unknown property "${key}"`);
-    }
-    if (typeof spec.meta.title !== "string" || spec.meta.title.length === 0) errors.push("spec.meta.title: must be a non-empty string");
-    if (typeof spec.meta.author !== "string") errors.push("spec.meta.author: must be a string");
-  }
-  const theme = {};
-  if (!isPlainObject(spec.theme)) {
-    errors.push("spec.theme: must be an object");
-  } else {
-    for (const [key, value] of Object.entries(spec.theme)) {
-      if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(key)) {
-        errors.push(`spec.theme.${key}: invalid token name`);
-        continue;
-      }
-      if (key === "font") {
-        if (typeof value !== "string" || value.length === 0) errors.push("spec.theme.font: must be a non-empty font name");
-        else theme.font = value;
-      } else if (typeof value !== "string" || !HEX_RE.test(value)) {
-        errors.push(`spec.theme.${key}: must be a 6-digit hex color like "1E293B"`);
-      } else {
-        theme[key] = value;
-      }
-    }
-    for (const required of ["bg", "fg"]) {
-      if (!(required in (spec.theme ?? {}))) errors.push(`spec.theme.${required}: required color token is missing`);
-    }
-  }
-  if (!Array.isArray(spec.slides)) {
-    errors.push("spec.slides: must be an array");
-    return errors;
-  }
-  const slideIds = /* @__PURE__ */ new Map();
-  const elementIds = /* @__PURE__ */ new Map();
-  spec.slides.forEach((slide, slideIndex) => {
-    const slidePath = `slides[${slideIndex}]`;
-    if (!isPlainObject(slide)) {
-      errors.push(`${slidePath}: must be an object`);
-      return;
-    }
-    for (const key of Object.keys(slide)) {
-      if (!SLIDE_KEYS.has(key)) errors.push(`${slidePath}: unknown property "${key}"`);
-    }
-    if (typeof slide.id !== "string" || !ID_RE.test(slide.id)) errors.push(`${slidePath}.id: must match ${ID_RE}`);
-    else if (isReservedWindowsName(slide.id)) {
-      errors.push(`${slidePath}.id: "${slide.id}" is a reserved or trailing-dot file name on Windows; use another slide id (it is also used for snapshot file names)`);
-    } else if (slideIds.has(slide.id)) errors.push(`${slidePath}.id: duplicate slide id "${slide.id}" (also at ${slideIds.get(slide.id)})`);
-    else slideIds.set(slide.id, slidePath);
-    if (slide.notes !== void 0 && typeof slide.notes !== "string") errors.push(`${slidePath}.notes: must be a string`);
-    if (slide.background !== void 0 && !isColorValue(slide.background, theme)) {
-      errors.push(`${slidePath}.background: must be 6-digit hex or a theme color token`);
-    }
-    if (!Array.isArray(slide.elements)) {
-      errors.push(`${slidePath}.elements: must be an array`);
-      return;
-    }
-    slide.elements.forEach((element, elementIndex) => {
-      validateElement(element, `${slidePath}.elements[${elementIndex}]`, errors, theme, elementIds);
-    });
-  });
-  return errors;
-}
-function validateElement(el, path6, errors, theme, elementIds) {
-  if (!isPlainObject(el)) {
-    errors.push(`${path6}: must be an object`);
-    return;
-  }
-  const allowed = ALLOWED_ELEMENT_KEYS[el.type];
-  if (!ELEMENT_TYPE_SET.has(el.type)) {
-    errors.push(`${path6}.type: must be one of ${ELEMENT_TYPES.join(", ")}`);
-    return;
-  }
-  for (const key of Object.keys(el)) {
-    if (!allowed.has(key)) errors.push(`${path6}: unknown property "${key}" for type "${el.type}"`);
-  }
-  if (typeof el.id !== "string" || !ID_RE.test(el.id)) {
-    errors.push(`${path6}.id: must match ${ID_RE}`);
-  } else if (elementIds.has(el.id)) {
-    errors.push(`${path6}.id: duplicate element id "${el.id}" (also at ${elementIds.get(el.id)})`);
-  } else {
-    elementIds.set(el.id, path6);
-  }
-  if (el.role !== void 0 && (typeof el.role !== "string" || !ROLE_RE.test(el.role))) {
-    errors.push(`${path6}.role: must match ${ROLE_RE}`);
-  }
-  const label = typeof el.id === "string" ? `[${el.id}]` : "";
-  for (const key of ["x", "y", "w", "h"]) {
-    if (!isFiniteNumber(el[key])) errors.push(`${path6}.${key}${label}: must be a finite number (inches)`);
-  }
-  if (isFiniteNumber(el.w) && el.w <= 0) errors.push(`${path6}.w${label}: must be > 0`);
-  if (isFiniteNumber(el.h) && el.h <= 0) errors.push(`${path6}.h${label}: must be > 0`);
-  if (isFiniteNumber(el.x) && isFiniteNumber(el.w) && (el.x < -1e-3 || el.x + el.w > SLIDE_W + 0.02)) {
-    errors.push(`${path6}${label}: x + w must stay within the ${SLIDE_W}in slide width (x=${el.x}, w=${el.w})`);
-  }
-  if (isFiniteNumber(el.y) && isFiniteNumber(el.h) && (el.y < -1e-3 || el.y + el.h > SLIDE_H + 0.02)) {
-    errors.push(`${path6}${label}: y + h must stay within the ${SLIDE_H}in slide height (y=${el.y}, h=${el.h})`);
-  }
-  const checkColor = (key, value) => {
-    if (value !== void 0 && !isColorValue(value, theme)) {
-      errors.push(`${path6}.${key}${label}: must be 6-digit hex or a theme color token`);
-    }
-  };
-  const checkBool = (key, value) => {
-    if (value !== void 0 && typeof value !== "boolean") errors.push(`${path6}.${key}${label}: must be a boolean`);
-  };
-  const checkNumberRange = (key, value, min, max) => {
-    if (value !== void 0 && (!isFiniteNumber(value) || value < min || value > max)) {
-      errors.push(`${path6}.${key}${label}: must be a number between ${min} and ${max}`);
-    }
-  };
-  if (el.type === "text") {
-    const textOk = typeof el.text === "string" && el.text.length > 0 || Array.isArray(el.text) && el.text.length > 0 && el.text.every((line) => typeof line === "string" && line.length > 0);
-    if (!textOk) errors.push(`${path6}.text${label}: must be a non-empty string or a non-empty array of non-empty strings`);
-    checkNumberRange("fontSize", el.fontSize, 6, 144);
-    checkNumberRange("margin", el.margin, 0, 1);
-    checkNumberRange("lineSpacing", el.lineSpacing, 1, 400);
-    checkNumberRange("lineSpacingMultiple", el.lineSpacingMultiple, 0.5, 5);
-    checkNumberRange("paraSpaceBefore", el.paraSpaceBefore, 0, 200);
-    checkNumberRange("paraSpaceAfter", el.paraSpaceAfter, 0, 200);
-    if (el.lineSpacing !== void 0 && el.lineSpacingMultiple !== void 0) {
-      errors.push(`${path6}${label}: use either lineSpacing (points) or lineSpacingMultiple (multiplier), not both`);
-    }
-    checkColor("color", el.color);
-    checkBool("bold", el.bold);
-    checkBool("italic", el.italic);
-    checkBool("underline", el.underline);
-    checkBool("bullet", el.bullet);
-    if (el.align !== void 0 && !ALIGN_SET.has(el.align)) errors.push(`${path6}.align${label}: must be left, center or right`);
-    if (el.valign !== void 0 && !VALIGN_SET.has(el.valign)) errors.push(`${path6}.valign${label}: must be top, middle or bottom`);
-    if (el.fontFace !== void 0 && (typeof el.fontFace !== "string" || el.fontFace.length === 0)) {
-      errors.push(`${path6}.fontFace${label}: must be a non-empty string`);
-    }
-  } else if (el.type === "rect") {
-    checkColor("fill", el.fill);
-    checkColor("line", el.line);
-    checkNumberRange("lineWidth", el.lineWidth, 0, 20);
-    checkNumberRange("transparency", el.transparency, 0, 100);
-  } else if (el.type === "table") {
-    validateTable(el, path6, label, errors, theme, checkColor, checkNumberRange);
-  } else if (el.type === "chart") {
-    validateChart(el, path6, label, errors, theme, checkColor, checkBool, checkNumberRange);
-  } else if (el.type === "image") {
-    const hasPath = el.path !== void 0;
-    const hasData = el.data !== void 0;
-    if (hasPath === hasData) errors.push(`${path6}${label}: image needs exactly one of "path" or "data"`);
-    if (hasPath && !isSafeRelativePath(el.path)) errors.push(`${path6}.path${label}: must be a safe relative path inside the deck directory`);
-    if (hasData && (typeof el.data !== "string" || !el.data.startsWith("data:image/"))) {
-      errors.push(`${path6}.data${label}: must be a data:image/... URI`);
-    }
-    if (el.alt !== void 0 && typeof el.alt !== "string") errors.push(`${path6}.alt${label}: must be a string`);
-  }
-}
-function validateTable(el, path6, label, errors, theme, checkColor, checkNumberRange) {
-  const rows = el.rows;
-  if (!Array.isArray(rows) || rows.length === 0) {
-    errors.push(`${path6}.rows${label}: must be a non-empty array of rows`);
-  } else {
-    const cols = Array.isArray(rows[0]) ? rows[0].length : 0;
-    if (cols === 0) errors.push(`${path6}.rows${label}: first row must be a non-empty array`);
-    rows.forEach((row, rowIndex) => {
-      if (!Array.isArray(row) || row.length !== cols) {
-        errors.push(`${path6}.rows[${rowIndex}]${label}: must be an array with ${cols} cells`);
-        return;
-      }
-      row.forEach((cell, cellIndex) => {
-        if (!(typeof cell === "string" || isFiniteNumber(cell))) {
-          errors.push(`${path6}.rows[${rowIndex}][${cellIndex}]${label}: cell must be a string or number`);
-        }
-      });
-    });
-    if (el.colW !== void 0) {
-      if (!Array.isArray(el.colW) || el.colW.length !== cols || !el.colW.every((v) => isFiniteNumber(v) && v > 0)) {
-        errors.push(`${path6}.colW${label}: must be an array of ${cols} positive numbers`);
-      } else if (isFiniteNumber(el.w)) {
-        const sum = el.colW.reduce((total, value) => total + value, 0);
-        if (Math.abs(sum - el.w) > 0.26) {
-          errors.push(`${path6}.colW${label}: columns sum to ${sum.toFixed(2)}in but w is ${el.w}in (keep the sum within 0.25in of w)`);
-        }
-      }
-    }
-    if (Array.isArray(el.rowH)) {
-      if (el.rowH.length !== rows.length || !el.rowH.every((v) => isFiniteNumber(v) && v > 0)) {
-        errors.push(`${path6}.rowH${label}: must be an array of ${rows.length} positive numbers`);
-      }
-    } else if (el.rowH !== void 0) {
-      checkNumberRange("rowH", el.rowH, 0.05, 5);
-    }
-  }
-  checkNumberRange("fontSize", el.fontSize, 6, 72);
-  checkColor("color", el.color);
-  checkColor("fill", el.fill);
-  checkColor("headerFill", el.headerFill);
-  checkColor("headerColor", el.headerColor);
-}
-function validateChart(el, path6, label, errors, theme, checkColor, checkBool, checkNumberRange) {
-  if (!CHART_TYPE_SET.has(el.chartType)) errors.push(`${path6}.chartType${label}: must be one of ${CHART_TYPES.join(", ")}`);
-  const labelsOk = Array.isArray(el.labels) && el.labels.length > 0 && el.labels.every((v) => typeof v === "string" || isFiniteNumber(v));
-  const valuesOk = Array.isArray(el.values) && el.values.length > 0 && el.values.every(isFiniteNumber);
-  if (!labelsOk) errors.push(`${path6}.labels${label}: must be a non-empty array of strings or numbers`);
-  if (!valuesOk) errors.push(`${path6}.values${label}: must be a non-empty array of finite numbers`);
-  if (labelsOk && valuesOk && el.labels.length !== el.values.length) {
-    errors.push(`${path6}${label}: labels and values must have the same length (${el.labels.length} vs ${el.values.length})`);
-  }
-  if (el.seriesName !== void 0 && (typeof el.seriesName !== "string" || el.seriesName.length === 0)) {
-    errors.push(`${path6}.seriesName${label}: must be a non-empty string`);
-  }
-  checkBool("showLegend", el.showLegend);
-  checkBool("showValue", el.showValue);
-  checkBool("showPercent", el.showPercent);
-  checkBool("showCategoryName", el.showCategoryName);
-  checkBool("showSeriesName", el.showSeriesName);
-  checkNumberRange("legendFontSize", el.legendFontSize, 6, 72);
-  checkNumberRange("dataLabelFontSize", el.dataLabelFontSize, 6, 72);
-  checkColor("legendColor", el.legendColor);
-  checkColor("dataLabelColor", el.dataLabelColor);
-  if (el.chartColors !== void 0) {
-    if (!Array.isArray(el.chartColors) || el.chartColors.length === 0 || el.chartColors.length > 8) {
-      errors.push(`${path6}.chartColors${label}: must be an array of 1-8 colors`);
-    } else {
-      el.chartColors.forEach((c, i) => {
-        if (!isColorValue(c, theme)) errors.push(`${path6}.chartColors[${i}]${label}: must be 6-digit hex or a theme color token`);
-      });
-    }
-  }
-}
-function assertValidSpec(spec) {
-  const errors = validateSpec(spec);
-  if (errors.length > 0) {
-    throw new DeckError(`Invalid deck spec:
-- ${errors.join("\n- ")}`, { code: "INVALID_SPEC", details: { errors } });
-  }
-  return spec;
-}
-
-// src/compiler.js
-async function compilePptx({ spec, deckDir, outPath }) {
-  const normalized = normalizeSpec(spec);
-  assertValidSpec(normalized);
-  const theme = normalized.theme;
-  const pptx = new PptxGenJS();
-  pptx.defineLayout({ name: "DECK_16X9", width: SLIDE_W, height: SLIDE_H });
-  pptx.layout = "DECK_16X9";
-  pptx.author = normalized.meta.author || "opencode-ppt-creator";
-  pptx.title = normalized.meta.title;
-  pptx.subject = normalized.meta.title;
-  let elementCount = 0;
-  for (const slideSpec of normalized.slides) {
-    const slide = pptx.addSlide();
-    slide.background = { color: resolveColor(slideSpec.background ?? "bg", theme) };
-    if (slideSpec.notes) slide.addNotes(slideSpec.notes);
-    for (const element of slideSpec.elements) {
-      compileElement({ pptx, slide, element, theme, deckDir });
-      elementCount += 1;
-    }
-  }
-  await fs.mkdir(path.dirname(outPath), { recursive: true });
-  await pptx.writeFile({ fileName: outPath });
-  await normalizeChartCategoryRefs(outPath);
-  return { outPath, slideCount: normalized.slides.length, elementCount };
-}
-function baseProps(element) {
-  return { x: element.x, y: element.y, w: element.w, h: element.h, objectName: element.id };
-}
-var MULTI_LEVEL_CAT_RE = /<c:multiLvlStrRef>\s*<c:f>([\s\S]*?)<\/c:f>\s*<c:multiLvlStrCache>\s*<c:ptCount val="(\d+)"\s*\/>\s*<c:lvl>([\s\S]*?)<\/c:lvl>\s*<\/c:multiLvlStrCache>\s*<\/c:multiLvlStrRef>/g;
-async function normalizeChartCategoryRefs(pptxPath) {
-  const zip = await JSZip.loadAsync(await fs.readFile(pptxPath));
-  const chartFiles = Object.keys(zip.files).filter((name) => /^ppt\/charts\/chart\d+\.xml$/.test(name));
-  let changed = false;
-  for (const file of chartFiles) {
-    const xml = await zip.file(file).async("string");
-    const next = xml.replace(
-      MULTI_LEVEL_CAT_RE,
-      (_match, formula, count, points) => `<c:strRef><c:f>${formula}</c:f><c:strCache><c:ptCount val="${count}"/>${points}</c:strCache></c:strRef>`
-    );
-    if (next !== xml) {
-      zip.file(file, next);
-      changed = true;
-    }
-  }
-  if (!changed) return;
-  const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
-  await fs.writeFile(pptxPath, buffer);
-}
-function compileElement({ pptx, slide, element, theme, deckDir }) {
-  switch (element.type) {
-    case "rect":
-      return compileRect({ pptx, slide, element, theme });
-    case "text":
-      return compileText({ slide, element, theme });
-    case "table":
-      return compileTable({ slide, element, theme });
-    case "chart":
-      return compileChart({ pptx, slide, element, theme });
-    case "image":
-      return compileImage({ slide, element, theme, deckDir });
-    default:
-      throw new DeckError(`Unsupported element type ${JSON.stringify(element.type)}`, { code: "UNSUPPORTED_TYPE" });
-  }
-}
-function compileRect({ pptx, slide, element, theme }) {
-  const fillColor = resolveColor(element.fill ?? "card", theme);
-  const lineColor = element.line ? resolveColor(element.line, theme) : fillColor;
-  const fill = { color: fillColor };
-  if (element.transparency !== void 0) fill.transparency = element.transparency;
-  const line = { color: lineColor, width: element.line ? element.lineWidth ?? 1 : 0 };
-  slide.addShape(pptx.ShapeType.rect, { ...baseProps(element), fill, line });
-}
-function compileText({ slide, element, theme }) {
-  const lines = Array.isArray(element.text) ? element.text : [element.text];
-  const useBullets = element.bullet === true;
-  const runs = lines.map((line) => ({
-    text: line,
-    options: {
-      bullet: useBullets ? { code: "2022", indent: 14 } : false,
-      breakLine: true
-    }
-  }));
-  const options = {
-    ...baseProps(element),
-    fontFace: element.fontFace ?? theme.font,
-    fontSize: element.fontSize ?? 16,
-    bold: element.bold === true,
-    italic: element.italic === true,
-    color: resolveColor(element.color ?? "fg", theme),
-    align: element.align ?? "left",
-    valign: element.valign ?? "top",
-    margin: element.margin ?? 0.04,
-    fit: "shrink"
-  };
-  if (element.lineSpacing !== void 0) options.lineSpacing = element.lineSpacing;
-  else if (element.lineSpacingMultiple !== void 0) options.lineSpacingMultiple = element.lineSpacingMultiple;
-  const paraSpaceBefore = element.paraSpaceBefore ?? 0;
-  const paraSpaceAfter = element.paraSpaceAfter ?? (useBullets ? 10 : 0);
-  if (paraSpaceBefore > 0) options.paraSpaceBefore = paraSpaceBefore;
-  if (paraSpaceAfter > 0) options.paraSpaceAfter = paraSpaceAfter;
-  if (element.underline === true) options.underline = { style: "sng" };
-  slide.addText(runs, options);
-}
-function compileTable({ slide, element, theme }) {
-  const cols = element.rows[0].length;
-  const colW = element.colW ?? Array.from({ length: cols }, () => element.w / cols);
-  const headerFill = resolveColor(element.headerFill ?? "accent", theme);
-  const headerColor = resolveColor(element.headerColor ?? "bg", theme);
-  const bodyFill = resolveColor(element.fill ?? "card", theme);
-  const bodyColor = resolveColor(element.color ?? "fg", theme);
-  const borderColor = resolveColor(theme.border ? "border" : "muted", theme);
-  const rows = element.rows.map(
-    (row, rowIndex) => row.map((cell) => {
-      const text = String(cell);
-      if (rowIndex !== 0) return { text, options: { color: bodyColor, fill: { color: bodyFill }, align: "left" } };
-      return { text, options: { bold: true, color: headerColor, fill: { color: headerFill }, align: "center" } };
-    })
-  );
-  slide.addTable(rows, {
-    ...baseProps(element),
-    colW,
-    rowH: element.rowH ?? 0.42,
-    fontFace: theme.font,
-    fontSize: element.fontSize ?? 12,
-    color: bodyColor,
-    fill: { color: bodyFill },
-    border: { type: "solid", pt: 0.5, color: borderColor },
-    margin: 0.05,
-    valign: "middle"
-  });
-}
-function compileChart({ pptx, slide, element, theme }) {
-  const chartTypeMap = { bar: pptx.ChartType.bar, line: pptx.ChartType.line, pie: pptx.ChartType.pie };
-  const chartType = chartTypeMap[element.chartType];
-  const data = [{ name: element.seriesName ?? element.id, labels: element.labels.map(String), values: element.values }];
-  const palette = (element.chartColors ?? CHART_PALETTE_TOKENS).map((token) => resolveColor(token, theme));
-  const isPie = element.chartType === "pie";
-  const showValue = isPie ? element.showValue === true : element.showValue ?? true;
-  const showPercent = isPie ? element.showPercent ?? (element.showValue === true ? false : true) : false;
-  const options = {
-    ...baseProps(element),
-    chartColors: palette,
-    showTitle: false,
-    showLegend: element.showLegend ?? isPie,
-    showValue,
-    showSerName: element.showSeriesName === true,
-    dataLabelColor: resolveColor(element.dataLabelColor ?? "fg", theme),
-    dataLabelFontSize: element.dataLabelFontSize ?? 10,
-    catAxisLabelColor: resolveColor("muted", theme),
-    valAxisLabelColor: resolveColor("muted", theme),
-    valGridLine: { style: "none" },
-    catGridLine: { style: "none" },
-    legendColor: resolveColor(element.legendColor ?? "fg", theme),
-    legendFontSize: element.legendFontSize ?? 10
-  };
-  if (isPie) {
-    options.showPercent = showPercent;
-    options.showLabel = element.showCategoryName === true;
-  }
-  slide.addChart(chartType, data, options);
-}
-function compileImage({ slide, element, theme, deckDir }) {
-  const props = { ...baseProps(element), altText: element.alt ?? element.id };
-  if (element.data) {
-    slide.addImage({ ...props, data: element.data });
-    return;
-  }
-  const resolvedDeckDir = path.resolve(deckDir);
-  const imagePath = path.resolve(resolvedDeckDir, element.path);
-  const relative = path.relative(resolvedDeckDir, imagePath);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new DeckError(`Image path for ${element.id} escapes the deck directory: ${element.path}`, { code: "INVALID_IMAGE_PATH" });
-  }
-  slide.addImage({ ...props, path: imagePath });
-}
-
 // src/store.js
 import fs2 from "node:fs/promises";
 import path2 from "node:path";
@@ -2055,7 +2131,8 @@ function getDeckPaths(baseDir, deck = DEFAULT_DECK) {
     annotationsPath: path2.join(deckDir, "annotations.json"),
     outDir: path2.join(deckDir, OUT_DIR),
     pptxPath: path2.join(deckDir, OUT_DIR, PPTX_FILE),
-    reviewPath: path2.join(deckDir, OUT_DIR, REVIEW_FILE)
+    reviewPath: path2.join(deckDir, OUT_DIR, REVIEW_FILE),
+    buildInfoPath: path2.join(deckDir, OUT_DIR, "build.json")
   };
 }
 async function pathExists(filePath) {
@@ -2137,8 +2214,24 @@ async function saveAnnotations(baseDir, deck, doc) {
 
 // src/render.js
 var execFileAsync = promisify(execFile);
-async function writeReviewHtml(paths, spec, annotationsDoc) {
-  const html = generateReviewHtml(spec, annotationsDoc, { assetBase: "../" });
+async function readBuildInfo(paths) {
+  try {
+    const raw = JSON.parse(await fs3.readFile(paths.buildInfoPath, "utf8"));
+    if (raw && typeof raw.revision === "string") return raw;
+  } catch {
+  }
+  return null;
+}
+async function writeReviewHtml(paths, spec, annotationsDoc, buildInfo) {
+  const info = buildInfo === void 0 ? await readBuildInfo(paths) : buildInfo;
+  const currentRevision = computeSpecRevision(spec);
+  const stale = !info || info.revision !== currentRevision;
+  const html = generateReviewHtml(spec, annotationsDoc, {
+    assetBase: "../",
+    buildInfo: info ?? null,
+    currentRevision,
+    stale
+  });
   await writeTextAtomic(paths.reviewPath, html);
   return paths.reviewPath;
 }
@@ -2161,12 +2254,22 @@ async function writeDeckOutputs({ paths, spec, annotationsDoc }) {
     }
     throw error;
   }
-  const reviewPath = await writeReviewHtml(paths, spec, annotationsDoc);
+  const buildInfo = {
+    revision: compiled.revision,
+    builtAt: (/* @__PURE__ */ new Date()).toISOString(),
+    pluginVersion: PLUGIN_VERSION,
+    slideCount: compiled.slideCount,
+    elementCount: compiled.elementCount
+  };
+  const reviewPath = await writeReviewHtml(paths, spec, annotationsDoc, buildInfo);
+  await writeJsonAtomic(paths.buildInfoPath, buildInfo);
   return {
     pptxPath: paths.pptxPath,
     reviewPath,
     slideCount: compiled.slideCount,
-    elementCount: compiled.elementCount
+    elementCount: compiled.elementCount,
+    revision: compiled.revision,
+    buildInfo
   };
 }
 function findSoffice() {
@@ -2254,11 +2357,18 @@ async function readJsonBody(req) {
 }
 async function createReviewServer({ baseDir, deck = DEFAULT_DECK, host = "127.0.0.1", port = 4173 }) {
   const paths = getDeckPaths(baseDir, deck);
+  async function loadSyncState() {
+    const { spec } = await loadSpec(baseDir, deck);
+    const build = await readBuildInfo(paths);
+    const currentRevision = computeSpecRevision(spec);
+    const stale = !build || build.revision !== currentRevision || !await pathExists(paths.pptxPath);
+    return { spec, build, currentRevision, stale };
+  }
   async function handleApi(req, res, pathname) {
     if (req.method === "GET" && pathname === "/api/state") {
-      const { spec } = await loadSpec(baseDir, deck);
+      const { spec, build, currentRevision, stale } = await loadSyncState();
       const { doc } = await loadAnnotations(baseDir, deck);
-      return sendJson(res, 200, { deck, spec, annotations: doc });
+      return sendJson(res, 200, { deck, spec, annotations: doc, build, currentRevision, stale });
     }
     if (req.method === "POST" && pathname.startsWith("/api/annotations/")) {
       const action = pathname.slice("/api/annotations/".length);
@@ -2338,9 +2448,9 @@ async function createReviewServer({ baseDir, deck = DEFAULT_DECK, host = "127.0.
         return;
       }
       if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
-        const { spec } = await loadSpec(baseDir, deck);
+        const { spec, build, currentRevision, stale } = await loadSyncState();
         const { doc } = await loadAnnotations(baseDir, deck);
-        const html = generateReviewHtml(spec, doc, { assetBase: "/assets/" });
+        const html = generateReviewHtml(spec, doc, { assetBase: "/assets/", buildInfo: build, currentRevision, stale });
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
         res.end(html);
         return;
@@ -2447,6 +2557,7 @@ async function main(argv = process.argv.slice(2)) {
       },
       slideCount: result.slideCount,
       elementCount: result.elementCount,
+      revision: result.revision ?? null,
       warnings: result.warnings
     };
     process.stdout.write(`${JSON.stringify(payload, null, 2)}

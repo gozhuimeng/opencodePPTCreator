@@ -32,6 +32,12 @@ button { font-family: inherit; }
 .status-pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
 .status-pill.served { background: #dcfce7; color: #166534; }
 .status-pill.static { background: #fef3c7; color: #92400e; }
+.build-badge { font-size: 12px; padding: 4px 10px; border-radius: 999px; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.build-badge.ok { background: #f1f5f9; color: #475569; }
+.build-badge.stale { background: #fee2e2; color: #b91c1c; font-weight: 600; }
+.sync-warning { display: none; max-width: 1672px; margin: 14px auto 0; padding: 10px 16px; border-radius: 10px; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; font-size: 13px; line-height: 1.55; }
+.sync-warning.show { display: block; }
+@media (max-width: 1720px) { .sync-warning { margin: 14px 24px 0; } }
 .btn {
   border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a;
   border-radius: 8px; padding: 7px 12px; font-size: 13px; cursor: pointer;
@@ -206,8 +212,8 @@ textarea { resize: vertical; min-height: 92px; line-height: 1.5; }
  * @param {{ annotations: object[] }} annotationsDoc
  * @param {{ assetBase?: string }} [options]
  */
-export function generateReviewHtml(spec, annotationsDoc, { assetBase = "../" } = {}) {
-  const data = { spec, annotations: annotationsDoc, assetBase }
+export function generateReviewHtml(spec, annotationsDoc, { assetBase = "../", buildInfo = null, currentRevision = null, stale = false } = {}) {
+  const data = { spec, annotations: annotationsDoc, assetBase, buildInfo: buildInfo ?? null, currentRevision: currentRevision ?? null, stale: stale === true }
   const title = `${spec?.meta?.title || "Untitled deck"} · PPT 批注评审`
   return `<!doctype html>
 <html lang="zh-CN">
@@ -226,10 +232,12 @@ export function generateReviewHtml(spec, annotationsDoc, { assetBase = "../" } =
     <div id="deck-stats" class="stats"></div>
   </div>
   <div class="spacer"></div>
+  <span id="build-badge" class="build-badge ok"></span>
   <span id="status-pill" class="status-pill static">正在检测评审服务…</span>
   <button id="refresh-deck" class="btn" type="button">刷新</button>
   <button id="download-json" class="btn" type="button">下载批注 JSON</button>
 </header>
+<div id="sync-warning" class="sync-warning"></div>
 <main class="layout">
   <div id="slides" class="slides-pane"></div>
   <aside class="sidebar">

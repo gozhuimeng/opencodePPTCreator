@@ -3,10 +3,11 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { addAnnotation, deleteAnnotation, replyToAnnotation, resolveAnnotation } from "./annotations.js"
 import { DEFAULT_DECK } from "./constants.js"
+import { computeSpecRevision } from "./compiler.js"
 import { DeckError, isPlainObject } from "./errors.js"
 import { generateReviewHtml } from "./review.js"
-import { writeReviewHtml } from "./render.js"
-import { getDeckPaths, loadAnnotations, loadSpec, saveAnnotations } from "./store.js"
+import { readBuildInfo, writeReviewHtml } from "./render.js"
+import { getDeckPaths, loadAnnotations, loadSpec, pathExists, saveAnnotations } from "./store.js"
 
 const MAX_BODY_BYTES = 1024 * 1024
 const ASSET_MIME = {
@@ -52,11 +53,19 @@ async function readJsonBody(req) {
 export async function createReviewServer({ baseDir, deck = DEFAULT_DECK, host = "127.0.0.1", port = 4173 }) {
   const paths = getDeckPaths(baseDir, deck)
 
+  async function loadSyncState() {
+    const { spec } = await loadSpec(baseDir, deck)
+    const build = await readBuildInfo(paths)
+    const currentRevision = computeSpecRevision(spec)
+    const stale = !build || build.revision !== currentRevision || !(await pathExists(paths.pptxPath))
+    return { spec, build, currentRevision, stale }
+  }
+
   async function handleApi(req, res, pathname) {
     if (req.method === "GET" && pathname === "/api/state") {
-      const { spec } = await loadSpec(baseDir, deck)
+      const { spec, build, currentRevision, stale } = await loadSyncState()
       const { doc } = await loadAnnotations(baseDir, deck)
-      return sendJson(res, 200, { deck, spec, annotations: doc })
+      return sendJson(res, 200, { deck, spec, annotations: doc, build, currentRevision, stale })
     }
 
     if (req.method === "POST" && pathname.startsWith("/api/annotations/")) {
@@ -148,9 +157,9 @@ export async function createReviewServer({ baseDir, deck = DEFAULT_DECK, host = 
         return
       }
       if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
-        const { spec } = await loadSpec(baseDir, deck)
+        const { spec, build, currentRevision, stale } = await loadSyncState()
         const { doc } = await loadAnnotations(baseDir, deck)
-        const html = generateReviewHtml(spec, doc, { assetBase: "/assets/" })
+        const html = generateReviewHtml(spec, doc, { assetBase: "/assets/", buildInfo: build, currentRevision, stale })
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
         res.end(html)
         return

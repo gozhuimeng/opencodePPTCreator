@@ -19,7 +19,10 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     partNodes: {},
     localSeq: 0,
     fingerprint: "",
-    polling: false
+    polling: false,
+    build: data.buildInfo || null,
+    currentRevision: data.currentRevision || null,
+    stale: data.stale === true
   };
 
   function $(sel) { return document.querySelector(sel); }
@@ -774,6 +777,42 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     });
   }
 
+  function formatShortTime(iso) {
+    try {
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return "";
+      return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    } catch (e) {
+      return "";
+    }
+  }
+  function renderBuildState() {
+    var badge = $("#build-badge");
+    var warn = $("#sync-warning");
+    if (!badge || !warn) return;
+    var b = state.build;
+    if (!b) {
+      badge.textContent = "尚未生成 PPTX";
+      badge.className = "build-badge stale";
+      warn.textContent = "⚠ 还没有可对照的 out/deck.pptx（缺少 out/build.json）。请让模型执行 ppt_apply，或运行 opencode-ppt build 后再导出检查。";
+      warn.classList.add("show");
+      return;
+    }
+    var time = b.builtAt ? formatShortTime(b.builtAt) : "";
+    if (state.stale) {
+      badge.textContent = "导出 rev " + b.revision + (time ? " · " + time : "") + " · 已过期";
+      badge.className = "build-badge stale";
+      warn.textContent = "⚠ 当前预览来自最新 deck.json（rev " + (state.currentRevision || "?") + "），而 out/deck.pptx 对应旧版本 rev " + b.revision + "（" + (b.builtAt || "未知时间") + "）。请让模型重新执行 ppt_apply，或运行 opencode-ppt build 后再对照导出。";
+      warn.classList.add("show");
+    } else {
+      badge.textContent = "rev " + b.revision + (time ? " · " + time : "") + " · 与 PPTX 同步";
+      badge.className = "build-badge ok";
+      warn.textContent = "";
+      warn.classList.remove("show");
+    }
+    badge.title = "out/deck.pptx 对应 deck.json rev " + b.revision + (b.builtAt ? "，构建于 " + b.builtAt : "") + (b.pluginVersion ? "，插件 v" + b.pluginVersion : "");
+  }
+
   function updateStats() {
     var slides = (state.spec.slides || []).length;
     var elements = 0;
@@ -781,6 +820,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     var open = state.annotations.filter(function (a) { return (a.status || "open") === "open"; }).length;
     $("#deck-title").textContent = (state.spec.meta && state.spec.meta.title) || "Untitled deck";
     $("#deck-stats").textContent = slides + " 页 · " + elements + " 个元素 · " + open + " 条未解决";
+    renderBuildState();
   }
 
   async function api(path, body) {
@@ -877,15 +917,28 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
-  function stateFingerprint(spec, annotations) {
-    return JSON.stringify({ spec: spec, annotations: annotations });
+  function stateFingerprint(spec, annotations, extra) {
+    return JSON.stringify({
+      spec: spec,
+      annotations: annotations,
+      buildRevision: extra && extra.build ? extra.build.revision : null,
+      builtAt: extra && extra.build ? extra.build.builtAt : null,
+      stale: !!(extra && extra.stale),
+      currentRevision: (extra && extra.currentRevision) || null
+    });
+  }
+  function currentExtra() {
+    return { build: state.build, stale: state.stale, currentRevision: state.currentRevision };
   }
   function syncFingerprint() {
-    state.fingerprint = stateFingerprint(state.spec, state.annotations);
+    state.fingerprint = stateFingerprint(state.spec, state.annotations, currentExtra());
   }
   function applyRemoteState(resp) {
     state.spec = resp.spec;
     state.annotations = (resp.annotations && resp.annotations.annotations) || [];
+    state.build = resp.build || null;
+    state.currentRevision = resp.currentRevision || null;
+    state.stale = resp.stale === true;
     if (!state.selected || !locateElement(state.selected)) {
       state.selected = null;
       state.selectedPart = null;
@@ -907,10 +960,14 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       var resp = await api("/api/state");
       if (!resp || !resp.spec) return false;
       var incomingAnnotations = (resp.annotations && resp.annotations.annotations) || [];
-      var incomingFingerprint = stateFingerprint(resp.spec, incomingAnnotations);
+      var incomingFingerprint = stateFingerprint(resp.spec, incomingAnnotations, {
+        build: resp.build,
+        stale: resp.stale,
+        currentRevision: resp.currentRevision
+      });
       var changed = incomingFingerprint !== state.fingerprint;
       if (changed) {
-        applyRemoteState({ spec: resp.spec, annotations: resp.annotations });
+        applyRemoteState(resp);
         renderSlides();
         renderSidebar();
         setAnnotationFilter(state.filter);
@@ -983,6 +1040,9 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
           state.served = true;
           state.spec = resp.spec;
           state.annotations = (resp.annotations && resp.annotations.annotations) || [];
+          state.build = resp.build || null;
+          state.currentRevision = resp.currentRevision || null;
+          state.stale = resp.stale === true;
           state.assetBase = "/assets/";
           syncFingerprint();
         }

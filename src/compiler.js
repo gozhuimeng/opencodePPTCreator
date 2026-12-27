@@ -1,11 +1,18 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import PptxGenJS from "pptxgenjs"
 import JSZip from "jszip"
-import { CHART_PALETTE_TOKENS, SLIDE_H, SLIDE_W } from "./constants.js"
+import { CHART_PALETTE_TOKENS, PLUGIN_NAME, PLUGIN_VERSION, SLIDE_H, SLIDE_W } from "./constants.js"
 import { resolveColor } from "./color.js"
 import { DeckError } from "./errors.js"
 import { assertValidSpec, normalizeSpec } from "./spec.js"
+
+/** Deterministic short revision of the (normalized) deck spec; written to build.json and the PPTX subject. */
+export function computeSpecRevision(spec) {
+  const normalized = normalizeSpec(spec)
+  return createHash("sha1").update(JSON.stringify(normalized)).digest("hex").slice(0, 10)
+}
 
 /**
  * Compile a Deck Spec into an editable .pptx file.
@@ -18,13 +25,14 @@ export async function compilePptx({ spec, deckDir, outPath }) {
   const normalized = normalizeSpec(spec)
   assertValidSpec(normalized)
   const theme = normalized.theme
+  const revision = computeSpecRevision(normalized)
 
   const pptx = new PptxGenJS()
   pptx.defineLayout({ name: "DECK_16X9", width: SLIDE_W, height: SLIDE_H })
   pptx.layout = "DECK_16X9"
   pptx.author = normalized.meta.author || "opencode-ppt-creator"
   pptx.title = normalized.meta.title
-  pptx.subject = normalized.meta.title
+  pptx.subject = `${normalized.meta.title} · rev ${revision} · ${PLUGIN_NAME} v${PLUGIN_VERSION}`
 
   let elementCount = 0
   for (const slideSpec of normalized.slides) {
@@ -40,7 +48,7 @@ export async function compilePptx({ spec, deckDir, outPath }) {
   await fs.mkdir(path.dirname(outPath), { recursive: true })
   await pptx.writeFile({ fileName: outPath })
   await normalizeChartCategoryRefs(outPath)
-  return { outPath, slideCount: normalized.slides.length, elementCount }
+  return { outPath, slideCount: normalized.slides.length, elementCount, revision }
 }
 
 function baseProps(element) {

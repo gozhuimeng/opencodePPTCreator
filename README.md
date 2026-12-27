@@ -70,9 +70,10 @@ decks/<deck>/
 ├── deck.json            # 唯一真源：meta + theme token + slides + elements
 ├── annotations.json     # 批注/修改请求队列
 └── out/
-    ├── deck.pptx        # 原生可编辑 PPTX；每个元素 objectName = 元素 id
+    ├── deck.pptx        # 原生可编辑 PPTX；每个元素 objectName = 元素 id，subject 元数据含 spec rev
     ├── deck.pdf         # 可选，仅在显式请求 pdf 且系统有 LibreOffice 时生成
-    ├── review.html      # 静态批注页快照（内嵌当前 spec + annotations）
+    ├── review.html      # 静态批注页快照（内嵌当前 spec + annotations + 构建 rev）
+    ├── build.json       # { revision, builtAt, pluginVersion, slideCount, elementCount }，用于预览/导出一致性校验
     └── snapshots/
         └── <slide>.png  # ppt_snapshot 生成的单页截图
 ```
@@ -180,6 +181,8 @@ node bin/opencode-ppt.js review --deck main
 - 提交即通过 `POST /api/annotations/add` 写入 `annotations.json`（含 `part`），并同步刷新静态 `out/review.html`。
 - 有未解决批注的元素右上角显示橙色数字；支持“标为已解决”、查看模型回复、按“未解决/全部”筛选、“刷新”重新拉取状态。
 - **自动刷新**：本地服务模式下页面每 2.5 秒轮询 `/api/state`，窗口重新获得焦点/变为可见时也会拉取；模型执行 `ppt_apply` / `resolve` 后页面自动更新内容与批注，保留当前选中的元素/子目标与正在填写的批注草稿。“刷新”按钮仍可手动拉取并提示“已是最新内容/已刷新”。
+- **同步 rev 与过期警告**：每次编译都会计算 `deck.json` 的 10 位 revision 并写入 `out/build.json` 与 PPTX 的 subject 元数据（`<title> · rev <10hex> · @zephyr.m/opencode-ppt-creator v0.0.1`）；评审页顶栏显示 `rev xxxxxxxxxx · HH:MM · 与 PPTX 同步`。本地服务实时比对当前 `deck.json` 与 `build.json`/`out/deck.pptx`，若缺少导出、`deck.json` 被外部修改未重建、或 rev 不一致，顶栏变为红色 `已过期` 并显示顶部警告条，提示先重新 `ppt_apply` 或 `build` 再对照导出，避免拿旧 PPTX 对照新预览。重建后自动刷新恢复绿色同步状态。
+- **重要（重建插件后）**：评审页前端的 HTML/CSS/JS 与 `/api/state` 由 `bin/opencode-ppt.js` 进程加载的 `dist/cli.js` 提供，重建 `dist/` 后必须**重启 `opencode-ppt review` 进程**（并重启/重载 OpenCode 会话）；否则“新预览 + 旧导出”仍可能出现。重启后可直接看顶栏 rev 判断导出来自哪个版本。
 - `/favicon.ico` 返回 204 且页面带 `<link rel="icon" href="data:,">`，不会在控制台产生 404 噪声。
 - 仅监听 `127.0.0.1`，无鉴权；不要把端口暴露到公网。
 - 静态 HTML 模式（`file://`）不会请求 `/api/state`，状态条会显示“静态预览”。
@@ -261,7 +264,7 @@ opencode-ppt --help
 
 **验证状态（如实说明）**：
 
-- 已在 Linux（Arch，Node v26.13.1，OpenCode v2.6.7）完成：`npm test` 50 项全部通过；本地浏览器交互检查 69 项全部通过（真实 Chromium 驱动 review 页面：43 项覆盖悬停/选中 overlay 不遮挡文本框、响应式缩放 1024/800 宽度、条形/折线/饼图/表格子目标批注、新 ops 批量修改与刷新、静态模式；26 项覆盖 bar 逐柱配色与导出 `c:dPt` 一致、pie 数据标签、`showValue`/`showPercent`/字号颜色、文本行距段距、自动刷新、`set_slide`/`move_element`、分类 `strRef` 规范化）；早前完整链路 E2E 21 项检查通过（脚本与截图在 `.test-backups/`）；OpenCode 日志确认本地路径插件成功 `loading plugin`（尚未做真实模型对话调用）。
+- 已在 Linux（Arch，Node v26.13.1，OpenCode v2.6.7）完成：`npm test` 51 项全部通过；本地浏览器交互检查 72 项全部通过（真实 Chromium 驱动 review 页面：43 项覆盖悬停/选中 overlay 不遮挡文本框、响应式缩放 1024/800 宽度、条形/折线/饼图/表格子目标批注、新 ops 批量修改与刷新、静态模式；29 项覆盖 bar 逐柱配色与导出 `c:dPt` 一致、pie 数据标签、`showValue`/`showPercent`/字号颜色、文本行距段距、自动刷新、`set_slide`/`move_element`、分类 `strRef` 规范化、同步 rev/过期警告与重建恢复）；早前完整链路 E2E 21 项检查通过（脚本与截图在 `.test-backups/`）；OpenCode 日志确认本地路径插件成功 `loading plugin`（尚未做真实模型对话调用）。
 - Windows / macOS 的真实机器 E2E **尚未执行**；上述跨平台措施来自代码审查与平台分支实现，不应当视为已在 Windows 上验证。发布前建议在 Windows 上至少跑：`npm test`、`node bin/opencode-ppt.js build --base <目录>`、`node bin/opencode-ppt.js review` 打开浏览器点击批注、以及一次 `ppt_snapshot` 查看中文截图。
 
 ---
@@ -284,7 +287,7 @@ opencode-ppt --help
 ```bash
 npm install
 npm run build      # esbuild 打包 src/plugin.js -> dist/index.js，src/cli.js -> dist/cli.js
-npm test           # node --test，50 项单元/集成测试（含 PPTX XML/图表选项校验、分类 strRef 规范化、文本行距、review server API、子目标 part 校验、新 ops、PNG 截图）
+npm test           # node --test，51 项单元/集成测试（含 PPTX XML/图表选项校验、分类 strRef 规范化、文本行距、构建 rev/同步状态、review server API、子目标 part 校验、新 ops、PNG 截图）
 ```
 
 E2E 测试目录（本机）：`/home/zephyr/Projects/Agent/test/opencode-ppt-creator-test/`，当前只保留 `opencode.json`（本地绝对路径加载插件），可直接作为空白项目测试。此前生成的 `e2e.mjs`、`screenshots/`、`decks/main/out/` 已备份到本仓库 `.test-backups/opencode-ppt-creator-test-<日期>/`（已加入 `.gitignore`，内含 `BACKUP-NOTE.md` 恢复命令）；`e2e.mjs` 覆盖完整链路（工具 → PPTX → snapshot → 浏览器评审 → 静态回退 → CLI）。

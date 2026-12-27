@@ -28,8 +28,12 @@ test("compilePptx writes native objects named by element id, plus notes and char
   const stats = await compilePptx({ spec, deckDir: dir, outPath })
   assert.equal(stats.slideCount, 2)
   assert.equal(stats.elementCount, 11)
+  assert.match(stats.revision, /^[0-9a-f]{10}$/)
 
   const { zip, slides } = await shapeNamesBySlide(outPath)
+  const coreXml = await zip.file("docProps/core.xml").async("string")
+  assert.ok(coreXml.includes(`rev ${stats.revision}`), "PPTX subject/metadata should embed the deck spec revision")
+  assert.ok(coreXml.includes("opencode-ppt-creator"))
   assert.equal(slides.length, 2)
   assert.deepEqual(slides[0].names, ["s01.title", "s01.subtitle", "s01.accent", "s01.footer"])
   assert.deepEqual(slides[1].names, [

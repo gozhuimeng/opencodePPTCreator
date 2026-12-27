@@ -187,6 +187,7 @@ Returns applied count, changed ids, output paths and remainingOpenAnnotations. P
           pptx: rel(baseDir, paths.pptxPath),
           review: rel(baseDir, paths.reviewPath),
         },
+        revision: outputs.revision,
         remainingOpenAnnotations: openCount(doc),
       }
       if (input.pdf === true) {
@@ -253,6 +254,7 @@ Returns applied count, changed ids, output paths and remainingOpenAnnotations. P
         },
         slideCount: result.slideCount,
         elementCount: result.elementCount,
+        revision: result.revision ?? null,
         warnings: result.warnings,
       }
       return toolResult(payload)

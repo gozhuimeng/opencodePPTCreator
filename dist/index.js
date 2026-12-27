@@ -7,6 +7,7 @@ var ANNOTATIONS_VERSION = 1;
 var SLIDE_W = 13.333;
 var SLIDE_H = 7.5;
 var DEFAULT_DECK = "main";
+var PLUGIN_NAME = "@zephyr.m/opencode-ppt-creator";
 var PLUGIN_ID = "opencode-ppt-creator";
 var PLUGIN_VERSION = "0.0.1";
 var DECKS_DIR = "decks";
@@ -991,20 +992,26 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 // src/compiler.js
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import PptxGenJS from "pptxgenjs";
 import JSZip from "jszip";
+function computeSpecRevision(spec) {
+  const normalized = normalizeSpec(spec);
+  return createHash("sha1").update(JSON.stringify(normalized)).digest("hex").slice(0, 10);
+}
 async function compilePptx({ spec, deckDir, outPath }) {
   const normalized = normalizeSpec(spec);
   assertValidSpec(normalized);
   const theme = normalized.theme;
+  const revision = computeSpecRevision(normalized);
   const pptx = new PptxGenJS();
   pptx.defineLayout({ name: "DECK_16X9", width: SLIDE_W, height: SLIDE_H });
   pptx.layout = "DECK_16X9";
   pptx.author = normalized.meta.author || "opencode-ppt-creator";
   pptx.title = normalized.meta.title;
-  pptx.subject = normalized.meta.title;
+  pptx.subject = `${normalized.meta.title} \xB7 rev ${revision} \xB7 ${PLUGIN_NAME} v${PLUGIN_VERSION}`;
   let elementCount = 0;
   for (const slideSpec of normalized.slides) {
     const slide = pptx.addSlide();
@@ -1018,7 +1025,7 @@ async function compilePptx({ spec, deckDir, outPath }) {
   await fs.mkdir(path.dirname(outPath), { recursive: true });
   await pptx.writeFile({ fileName: outPath });
   await normalizeChartCategoryRefs(outPath);
-  return { outPath, slideCount: normalized.slides.length, elementCount };
+  return { outPath, slideCount: normalized.slides.length, elementCount, revision };
 }
 function baseProps(element) {
   return { x: element.x, y: element.y, w: element.w, h: element.h, objectName: element.id };
@@ -1193,7 +1200,10 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     partNodes: {},
     localSeq: 0,
     fingerprint: "",
-    polling: false
+    polling: false,
+    build: data.buildInfo || null,
+    currentRevision: data.currentRevision || null,
+    stale: data.stale === true
   };
 
   function $(sel) { return document.querySelector(sel); }
@@ -1948,6 +1958,42 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     });
   }
 
+  function formatShortTime(iso) {
+    try {
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return "";
+      return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    } catch (e) {
+      return "";
+    }
+  }
+  function renderBuildState() {
+    var badge = $("#build-badge");
+    var warn = $("#sync-warning");
+    if (!badge || !warn) return;
+    var b = state.build;
+    if (!b) {
+      badge.textContent = "尚未生成 PPTX";
+      badge.className = "build-badge stale";
+      warn.textContent = "⚠ 还没有可对照的 out/deck.pptx（缺少 out/build.json）。请让模型执行 ppt_apply，或运行 opencode-ppt build 后再导出检查。";
+      warn.classList.add("show");
+      return;
+    }
+    var time = b.builtAt ? formatShortTime(b.builtAt) : "";
+    if (state.stale) {
+      badge.textContent = "导出 rev " + b.revision + (time ? " · " + time : "") + " · 已过期";
+      badge.className = "build-badge stale";
+      warn.textContent = "⚠ 当前预览来自最新 deck.json（rev " + (state.currentRevision || "?") + "），而 out/deck.pptx 对应旧版本 rev " + b.revision + "（" + (b.builtAt || "未知时间") + "）。请让模型重新执行 ppt_apply，或运行 opencode-ppt build 后再对照导出。";
+      warn.classList.add("show");
+    } else {
+      badge.textContent = "rev " + b.revision + (time ? " · " + time : "") + " · 与 PPTX 同步";
+      badge.className = "build-badge ok";
+      warn.textContent = "";
+      warn.classList.remove("show");
+    }
+    badge.title = "out/deck.pptx 对应 deck.json rev " + b.revision + (b.builtAt ? "，构建于 " + b.builtAt : "") + (b.pluginVersion ? "，插件 v" + b.pluginVersion : "");
+  }
+
   function updateStats() {
     var slides = (state.spec.slides || []).length;
     var elements = 0;
@@ -1955,6 +2001,7 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     var open = state.annotations.filter(function (a) { return (a.status || "open") === "open"; }).length;
     $("#deck-title").textContent = (state.spec.meta && state.spec.meta.title) || "Untitled deck";
     $("#deck-stats").textContent = slides + " 页 · " + elements + " 个元素 · " + open + " 条未解决";
+    renderBuildState();
   }
 
   async function api(path, body) {
@@ -2051,15 +2098,28 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
-  function stateFingerprint(spec, annotations) {
-    return JSON.stringify({ spec: spec, annotations: annotations });
+  function stateFingerprint(spec, annotations, extra) {
+    return JSON.stringify({
+      spec: spec,
+      annotations: annotations,
+      buildRevision: extra && extra.build ? extra.build.revision : null,
+      builtAt: extra && extra.build ? extra.build.builtAt : null,
+      stale: !!(extra && extra.stale),
+      currentRevision: (extra && extra.currentRevision) || null
+    });
+  }
+  function currentExtra() {
+    return { build: state.build, stale: state.stale, currentRevision: state.currentRevision };
   }
   function syncFingerprint() {
-    state.fingerprint = stateFingerprint(state.spec, state.annotations);
+    state.fingerprint = stateFingerprint(state.spec, state.annotations, currentExtra());
   }
   function applyRemoteState(resp) {
     state.spec = resp.spec;
     state.annotations = (resp.annotations && resp.annotations.annotations) || [];
+    state.build = resp.build || null;
+    state.currentRevision = resp.currentRevision || null;
+    state.stale = resp.stale === true;
     if (!state.selected || !locateElement(state.selected)) {
       state.selected = null;
       state.selectedPart = null;
@@ -2081,10 +2141,14 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
       var resp = await api("/api/state");
       if (!resp || !resp.spec) return false;
       var incomingAnnotations = (resp.annotations && resp.annotations.annotations) || [];
-      var incomingFingerprint = stateFingerprint(resp.spec, incomingAnnotations);
+      var incomingFingerprint = stateFingerprint(resp.spec, incomingAnnotations, {
+        build: resp.build,
+        stale: resp.stale,
+        currentRevision: resp.currentRevision
+      });
       var changed = incomingFingerprint !== state.fingerprint;
       if (changed) {
-        applyRemoteState({ spec: resp.spec, annotations: resp.annotations });
+        applyRemoteState(resp);
         renderSlides();
         renderSidebar();
         setAnnotationFilter(state.filter);
@@ -2157,6 +2221,9 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
           state.served = true;
           state.spec = resp.spec;
           state.annotations = (resp.annotations && resp.annotations.annotations) || [];
+          state.build = resp.build || null;
+          state.currentRevision = resp.currentRevision || null;
+          state.stale = resp.stale === true;
           state.assetBase = "/assets/";
           syncFingerprint();
         }
@@ -2221,6 +2288,12 @@ button { font-family: inherit; }
 .status-pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
 .status-pill.served { background: #dcfce7; color: #166534; }
 .status-pill.static { background: #fef3c7; color: #92400e; }
+.build-badge { font-size: 12px; padding: 4px 10px; border-radius: 999px; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.build-badge.ok { background: #f1f5f9; color: #475569; }
+.build-badge.stale { background: #fee2e2; color: #b91c1c; font-weight: 600; }
+.sync-warning { display: none; max-width: 1672px; margin: 14px auto 0; padding: 10px 16px; border-radius: 10px; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; font-size: 13px; line-height: 1.55; }
+.sync-warning.show { display: block; }
+@media (max-width: 1720px) { .sync-warning { margin: 14px 24px 0; } }
 .btn {
   border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a;
   border-radius: 8px; padding: 7px 12px; font-size: 13px; cursor: pointer;
@@ -2386,8 +2459,8 @@ textarea { resize: vertical; min-height: 92px; line-height: 1.5; }
   .slide-notes { max-width: 100%; order: 3; flex-basis: 100%; }
 }
 `;
-function generateReviewHtml(spec, annotationsDoc, { assetBase = "../" } = {}) {
-  const data = { spec, annotations: annotationsDoc, assetBase };
+function generateReviewHtml(spec, annotationsDoc, { assetBase = "../", buildInfo = null, currentRevision = null, stale = false } = {}) {
+  const data = { spec, annotations: annotationsDoc, assetBase, buildInfo: buildInfo ?? null, currentRevision: currentRevision ?? null, stale: stale === true };
   const title = `${spec?.meta?.title || "Untitled deck"} \xB7 PPT \u6279\u6CE8\u8BC4\u5BA1`;
   return `<!doctype html>
 <html lang="zh-CN">
@@ -2406,10 +2479,12 @@ function generateReviewHtml(spec, annotationsDoc, { assetBase = "../" } = {}) {
     <div id="deck-stats" class="stats"></div>
   </div>
   <div class="spacer"></div>
+  <span id="build-badge" class="build-badge ok"></span>
   <span id="status-pill" class="status-pill static">\u6B63\u5728\u68C0\u6D4B\u8BC4\u5BA1\u670D\u52A1\u2026</span>
   <button id="refresh-deck" class="btn" type="button">\u5237\u65B0</button>
   <button id="download-json" class="btn" type="button">\u4E0B\u8F7D\u6279\u6CE8 JSON</button>
 </header>
+<div id="sync-warning" class="sync-warning"></div>
 <main class="layout">
   <div id="slides" class="slides-pane"></div>
   <aside class="sidebar">
@@ -2474,7 +2549,8 @@ function getDeckPaths(baseDir, deck = DEFAULT_DECK) {
     annotationsPath: path2.join(deckDir, "annotations.json"),
     outDir: path2.join(deckDir, OUT_DIR),
     pptxPath: path2.join(deckDir, OUT_DIR, PPTX_FILE),
-    reviewPath: path2.join(deckDir, OUT_DIR, REVIEW_FILE)
+    reviewPath: path2.join(deckDir, OUT_DIR, REVIEW_FILE),
+    buildInfoPath: path2.join(deckDir, OUT_DIR, "build.json")
   };
 }
 async function pathExists(filePath) {
@@ -2563,8 +2639,24 @@ async function saveAnnotations(baseDir, deck, doc) {
 
 // src/render.js
 var execFileAsync = promisify(execFile);
-async function writeReviewHtml(paths, spec, annotationsDoc) {
-  const html = generateReviewHtml(spec, annotationsDoc, { assetBase: "../" });
+async function readBuildInfo(paths) {
+  try {
+    const raw = JSON.parse(await fs3.readFile(paths.buildInfoPath, "utf8"));
+    if (raw && typeof raw.revision === "string") return raw;
+  } catch {
+  }
+  return null;
+}
+async function writeReviewHtml(paths, spec, annotationsDoc, buildInfo) {
+  const info = buildInfo === void 0 ? await readBuildInfo(paths) : buildInfo;
+  const currentRevision = computeSpecRevision(spec);
+  const stale = !info || info.revision !== currentRevision;
+  const html = generateReviewHtml(spec, annotationsDoc, {
+    assetBase: "../",
+    buildInfo: info ?? null,
+    currentRevision,
+    stale
+  });
   await writeTextAtomic(paths.reviewPath, html);
   return paths.reviewPath;
 }
@@ -2587,12 +2679,22 @@ async function writeDeckOutputs({ paths, spec, annotationsDoc }) {
     }
     throw error;
   }
-  const reviewPath = await writeReviewHtml(paths, spec, annotationsDoc);
+  const buildInfo = {
+    revision: compiled.revision,
+    builtAt: (/* @__PURE__ */ new Date()).toISOString(),
+    pluginVersion: PLUGIN_VERSION,
+    slideCount: compiled.slideCount,
+    elementCount: compiled.elementCount
+  };
+  const reviewPath = await writeReviewHtml(paths, spec, annotationsDoc, buildInfo);
+  await writeJsonAtomic(paths.buildInfoPath, buildInfo);
   return {
     pptxPath: paths.pptxPath,
     reviewPath,
     slideCount: compiled.slideCount,
-    elementCount: compiled.elementCount
+    elementCount: compiled.elementCount,
+    revision: compiled.revision,
+    buildInfo
   };
 }
 function findSoffice() {
@@ -3360,6 +3462,7 @@ Returns applied count, changed ids, output paths and remainingOpenAnnotations. P
           pptx: rel(baseDir, paths.pptxPath),
           review: rel(baseDir, paths.reviewPath)
         },
+        revision: outputs.revision,
         remainingOpenAnnotations: openCount(doc)
       };
       if (input.pdf === true) {
@@ -3422,6 +3525,7 @@ Returns applied count, changed ids, output paths and remainingOpenAnnotations. P
         },
         slideCount: result.slideCount,
         elementCount: result.elementCount,
+        revision: result.revision ?? null,
         warnings: result.warnings
       };
       return toolResult(payload);

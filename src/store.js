@@ -28,6 +28,7 @@ export function getDeckPaths(baseDir, deck = DEFAULT_DECK) {
     outDir: path.join(deckDir, OUT_DIR),
     pptxPath: path.join(deckDir, OUT_DIR, PPTX_FILE),
     reviewPath: path.join(deckDir, OUT_DIR, REVIEW_FILE),
+    buildInfoPath: path.join(deckDir, OUT_DIR, "build.json"),
   }
 }
 
