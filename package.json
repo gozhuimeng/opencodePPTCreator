@@ -21,6 +21,10 @@
   "files": [
     "dist",
     "bin",
+    "docs/guide.md",
+    "docs/review.md",
+    "docs/cli.md",
+    "docs/development.md",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
