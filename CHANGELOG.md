@@ -25,7 +25,7 @@
 - **预览忽略 `showValue`**：bar/line 快照与评审页按 `showValue !== false` 决定是否绘制数值标签（隐藏时不再为数值标签预留空间）；导出保持原 `showValue` 行为。
 - **饼图数据标签**：编译器不再强制饼图 `showPercent=true` / `showValue=false`，改为 `showValue`（默认 false）、`showPercent`（默认 true；若显式 `showValue: true` 且未设置 `showPercent`，默认只显示数值，避免与百分比重复）、`showCategoryName`、`showSeriesName` 可配置；快照与评审页在扇区内绘制对应标签（如默认 `40%`），可关闭百分比、只显示数值/类别/系列或全部关闭。
 - **图例/数据标签字号颜色**：`legendFontSize` / `dataLabelFontSize` / `legendColor` / `dataLabelColor` 在 PPTX、快照、评审页生效；预览默认字号与导出一致为 10pt（此前预览 12px 与导出 10pt 不一致）。
-- **分类标签被部分查看器显示为 1/2/3/4**：`compilePptx` 写出 PPTX 后用 JSZip 把图表中单层 `<c:multiLvlStrRef>` 规范化为 `<c:strRef>` + `<c:strCache>`（保留公式与缓存值，`jszip` 移入正式依赖）。仍需在目标查看器（PowerPoint/WPS/LibreOffice）确认最终显示。
+- **分类标签被部分查看器显示为 1/2/3/4**：`compilePptx` 写出 PPTX 后用 JSZip 把图表中单层 `<c:multiLvlStrRef>` 规范化为 `<c:strRef>` + `<c:strCache>`（保留公式与缓存值，`jszip` 移入正式依赖），并在多份导出产物与内嵌工作簿中验证分类缓存为原始中文标签。
 - **悬停/选中遮挡文本框**：移除 `.el:hover` / `.el.selected` 的 `z-index` 抬高；高亮改由画布顶层 `pointer-events: none` 的 `.slide-overlay` 绘制，元素层序始终等于 `elements` 数组顺序，悬停底层卡片不再盖住或挡住前景文本框。
 - **评审页窄窗口被截断**：画布保留 1120×630 逻辑坐标与百分比定位，外层 `.slide-viewport` 按 `#slides` 可用宽度通过 CSS `transform: scale()` 整体缩放（`scale = min(1, 可用宽度 / 1120)`，最小 0.35，`ResizeObserver` 实时更新）；1024/800 宽度下整页完整可见、无横向滚动，点击命中自动随缩放换算，`deck.json`/快照/批注坐标不变。
 - 折线图预览不再把 SVG 内文本/圆点随非等比 viewBox 拉伸变形：折线点、数值标签改为 HTML 绝对定位标记。
