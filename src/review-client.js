@@ -111,6 +111,37 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     if (m) return element.type === "table" && !!element.rows[Number(m[1])] && Number(m[2]) >= 0 && Number(m[2]) < element.rows[0].length;
     return false;
   }
+  function cleanNum(value) { return Number(value.toPrecision(12)); }
+  function computeValueAxis(values) {
+    var numbers = (values || []).filter(function (v) { return typeof v === "number" && isFinite(v); });
+    var dataMin = Math.min.apply(null, [0].concat(numbers));
+    var dataMax = Math.max.apply(null, [0].concat(numbers));
+    if (dataMin === dataMax) dataMax = dataMin + 1;
+    var range = Math.max(dataMax - dataMin, 1e-9);
+    var rawStep = range / 5;
+    var magnitude = Math.pow(10, Math.floor(Math.log(rawStep) / Math.LN10));
+    var factors = [1, 2, 5, 10];
+    var step = null;
+    for (var i = 0; i < factors.length; i++) {
+      var candidate = factors[i] * magnitude;
+      if (candidate >= rawStep - 1e-12) { step = candidate; break; }
+    }
+    if (step === null) step = 10 * magnitude;
+    step = cleanNum(step);
+    var min = dataMin < 0 ? cleanNum(Math.floor(dataMin / step) * step) : 0;
+    var max = cleanNum(Math.ceil(dataMax / step) * step);
+    if (max <= min) max = cleanNum(min + step);
+    var count = Math.max(1, Math.round((max - min) / step));
+    var ticks = [];
+    for (var k = 0; k <= count; k++) ticks.push(cleanNum(min + k * step));
+    return { min: min, max: max, step: step, ticks: ticks };
+  }
+  function formatAxisTick(value, step) {
+    var decimals = Math.max(0, -Math.floor(Math.log(step) / Math.LN10 + 1e-12));
+    var rounded = Number(value.toFixed(Math.min(decimals, 10)));
+    return String(rounded === 0 ? 0 : rounded);
+  }
+
   function markPart(node, element, part) {
     node.setAttribute("data-part", part);
     if (node.classList) node.classList.add("part");
@@ -338,22 +369,73 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       return;
     }
 
+    // XY charts (bar / line): the value axis + plot layout mirror the compiler's valAxisMinVal/MaxVal/MajorUnit
+    // (same computeValueAxis algorithm) so tick labels, axis lines and bar/point heights match the exported PPTX.
+    var showValue = element.showValue !== false;
+    var axis = computeValueAxis(values);
+    var axisFontPx = 12 * PT_TO_PX;
+    var tickLabels = axis.ticks.map(function (t) { return formatAxisTick(t, axis.step); });
+    var maxLabelLen = 1;
+    tickLabels.forEach(function (t) { if (t.length > maxLabelLen) maxLabelLen = t.length; });
+    var totalW = element.w * PX_PER_IN;
+    var totalH = element.h * PX_PER_IN;
+    var padLeft = Math.ceil(maxLabelLen * axisFontPx * 0.62 + 10);
+    var padRight = 10;
+    var padTop = Math.ceil(axisFontPx * 0.9);
+    var padBottom = Math.ceil(axisFontPx + 12);
+    var plotW = Math.max(1, totalW - padLeft - padRight);
+    var plotH = Math.max(1, totalH - padTop - padBottom);
+    var yFor = function (value) { return plotH - ((value - axis.min) / (axis.max - axis.min)) * plotH; };
+    var axisLine = mutedColor;
+    var chartFont = '"' + (theme.font || "Microsoft YaHei") + '", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+    var xy = el("div", "chart-xy");
+    xy.style.fontFamily = chartFont;
+
+    var yLine = el("div", "chart-axis-line chart-yaxis-line");
+    yLine.style.left = padLeft + "px";
+    yLine.style.top = padTop + "px";
+    yLine.style.height = plotH + "px";
+    yLine.style.background = axisLine;
+    xy.appendChild(yLine);
+    var xLine = el("div", "chart-axis-line chart-xaxis-line");
+    xLine.style.left = padLeft + "px";
+    xLine.style.top = (padTop + plotH) + "px";
+    xLine.style.width = plotW + "px";
+    xLine.style.background = axisLine;
+    xy.appendChild(xLine);
+    axis.ticks.forEach(function (tick, ti) {
+      var ty = padTop + yFor(tick);
+      var tickMark = el("span", "chart-ytick");
+      tickMark.style.left = (padLeft - 4) + "px";
+      tickMark.style.top = ty.toFixed(2) + "px";
+      tickMark.style.background = axisLine;
+      xy.appendChild(tickMark);
+      var tickLabel = el("span", "chart-ylabel", tickLabels[ti]);
+      tickLabel.style.left = "0";
+      tickLabel.style.width = Math.max(0, padLeft - 8) + "px";
+      tickLabel.style.top = ty.toFixed(2) + "px";
+      tickLabel.style.fontSize = axisFontPx.toFixed(1) + "px";
+      tickLabel.style.color = mutedColor;
+      xy.appendChild(tickLabel);
+    });
+
+    var plot = el("div", "chart-plot");
+    plot.style.left = padLeft + "px";
+    plot.style.top = padTop + "px";
+    plot.style.width = plotW + "px";
+    plot.style.height = plotH + "px";
+
     if (element.chartType === "line") {
-      var lineWrap = el("div", "chart-line");
-      var plot = el("div", "line-plot");
       var lineSvg = document.createElementNS(svgNS, "svg");
       lineSvg.setAttribute("viewBox", "0 0 100 60");
       lineSvg.setAttribute("preserveAspectRatio", "none");
       lineSvg.setAttribute("class", "line-svg");
-      var max = Math.max.apply(null, values.concat([1]));
-      var min = Math.min.apply(null, values.concat([0]));
-      var span = (max - min) || 1;
       var coords = values.map(function (v, i) {
-        var px = values.length <= 1 ? 50 : (i / (values.length - 1)) * 100;
-        var py = 52 - ((v - min) / span) * 38;
-        return { x: px, y: py, value: v };
+        var xPct = values.length <= 1 ? 50 : (i / (values.length - 1)) * 100;
+        var ratio = (v - axis.min) / (axis.max - axis.min);
+        return { x: xPct, y: (1 - ratio) * 100, ySvg: (1 - ratio) * 60, value: v, i: i };
       });
-      var pts = coords.map(function (p) { return p.x.toFixed(2) + "," + p.y.toFixed(2); }).join(" ");
+      var pts = coords.map(function (p) { return p.x.toFixed(2) + "," + p.ySvg.toFixed(2); }).join(" ");
       var area = document.createElementNS(svgNS, "polygon");
       area.setAttribute("points", "0,60 " + pts + " 100,60");
       area.setAttribute("fill", palette[0]);
@@ -367,11 +449,21 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       poly.setAttribute("vector-effect", "non-scaling-stroke");
       lineSvg.appendChild(poly);
       plot.appendChild(lineSvg);
-      // Points and value labels are HTML (not SVG) so the non-uniform SVG stretch never distorts markers/text.
-      coords.forEach(function (p, i) {
+      var lineLabels = el("div", "chart-x-labels line-labels");
+      lineLabels.style.left = padLeft + "px";
+      lineLabels.style.top = (padTop + plotH + 3) + "px";
+      lineLabels.style.width = plotW + "px";
+      lineLabels.style.height = padBottom + "px";
+      coords.forEach(function (p) {
+        var xtick = el("span", "chart-xtick");
+        xtick.style.left = (padLeft + (p.x / 100) * plotW).toFixed(2) + "px";
+        xtick.style.top = (padTop + plotH) + "px";
+        xtick.style.background = axisLine;
+        xy.appendChild(xtick);
+
         var point = el("div", "line-point");
         point.style.left = p.x.toFixed(2) + "%";
-        point.style.top = ((p.y / 60) * 100).toFixed(2) + "%";
+        point.style.top = p.y.toFixed(2) + "%";
         var hit = el("span", "line-hit");
         var dot = el("span", "line-dot");
         dot.style.background = palette[0];
@@ -383,48 +475,77 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
           valueSpan.style.fontSize = dataLabelFontPx.toFixed(1) + "px";
           point.appendChild(valueSpan);
         }
-        markPart(point, element, "value:" + i);
+        markPart(point, element, "value:" + p.i);
         plot.appendChild(point);
+
+        var label = el("span", "cat-label", labels[p.i] === undefined ? "" : labels[p.i]);
+        label.style.position = "absolute";
+        label.style.left = p.x.toFixed(2) + "%";
+        if (values.length > 1 && p.i === 0) label.style.transform = "translateX(0)";
+        else if (values.length > 1 && p.i === values.length - 1) label.style.transform = "translateX(-100%)";
+        else label.style.transform = "translateX(-50%)";
+        label.style.top = "0";
+        label.style.fontSize = axisFontPx.toFixed(1) + "px";
+        label.style.color = mutedColor;
+        label.style.whiteSpace = "nowrap";
+        label.style.maxWidth = "32%";
+        label.style.overflow = "hidden";
+        label.style.textOverflow = "ellipsis";
+        markPart(label, element, "label:" + p.i);
+        lineLabels.appendChild(label);
       });
-      lineWrap.appendChild(plot);
-      var lineLabels = el("div", "chart-labels");
-      lineLabels.style.color = mutedColor;
-      labels.forEach(function (label, i) {
-        var span = el("span", "", label);
-        markPart(span, element, "label:" + i);
-        lineLabels.appendChild(span);
-      });
-      lineWrap.appendChild(lineLabels);
-      node.appendChild(lineWrap);
+      xy.appendChild(plot);
+      xy.appendChild(lineLabels);
+      node.appendChild(xy);
       return;
     }
 
+    // bar / column chart
     var bars = el("div", "chart-bars");
-    var maxV = Math.max.apply(null, values.concat([0.0001]));
-    var reservePx = showPointLabels ? 36 : 18;
+    var slotW = plotW / values.length;
+    var barLabels = el("div", "chart-x-labels bar-labels");
+    barLabels.style.left = padLeft + "px";
+    barLabels.style.top = (padTop + plotH + 3) + "px";
+    barLabels.style.width = plotW + "px";
+    barLabels.style.height = padBottom + "px";
+    for (var bi = 0; bi <= values.length; bi++) {
+      var catTick = el("span", "chart-xtick");
+      catTick.style.left = (padLeft + slotW * bi).toFixed(2) + "px";
+      catTick.style.top = (padTop + plotH) + "px";
+      catTick.style.background = axisLine;
+      xy.appendChild(catTick);
+    }
     values.forEach(function (value, i) {
+      var ratio = Math.max(0, Math.min(1, (value - axis.min) / (axis.max - axis.min)));
+      var hPct = ratio * 100;
       var col = el("div", "bar-col");
+      var bar = el("div", "bar");
+      bar.style.height = hPct.toFixed(2) + "%";
+      // PptxGenJS colors single-series bars point-by-point from chartColors (dPt per bar).
+      bar.style.background = palette[i % palette.length];
+      markPart(bar, element, "value:" + i);
+      col.appendChild(bar);
       if (showPointLabels) {
         var val = el("div", "bar-val", value);
+        val.style.left = "50%";
+        val.style.bottom = "calc(" + hPct.toFixed(2) + "% + 3px)";
         val.style.color = dataLabelColor;
         val.style.fontSize = dataLabelFontPx.toFixed(1) + "px";
         markPart(val, element, "value:" + i);
         col.appendChild(val);
       }
-      var bar = el("div", "bar");
-      var h = Math.max(4, (value / maxV) * 100);
-      bar.style.height = "calc(" + h.toFixed(1) + "% - " + reservePx + "px)";
-      // PptxGenJS colors single-series bars point-by-point from chartColors (dPt per bar).
-      bar.style.background = palette[i % palette.length];
-      markPart(bar, element, "value:" + i);
-      var cat = el("div", "bar-cat", labels[i] === undefined ? "" : labels[i]);
+      bars.appendChild(col);
+
+      var cat = el("span", "cat-label bar-cat", labels[i] === undefined ? "" : labels[i]);
+      cat.style.fontSize = axisFontPx.toFixed(1) + "px";
       cat.style.color = mutedColor;
       markPart(cat, element, "label:" + i);
-      col.appendChild(bar);
-      col.appendChild(cat);
-      bars.appendChild(col);
+      barLabels.appendChild(cat);
     });
-    node.appendChild(bars);
+    plot.appendChild(bars);
+    xy.appendChild(plot);
+    xy.appendChild(barLabels);
+    node.appendChild(xy);
   }
 
   function renderImage(node, element) {

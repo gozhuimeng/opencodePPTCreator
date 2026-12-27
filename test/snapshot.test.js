@@ -84,22 +84,34 @@ test("bar and line previews respect showValue", async () => {
   const spec = makeBaseSpec()
   const chart = spec.slides[1].elements.find((e) => e.id === "s02.chart")
   const withLabels = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
-  assert.ok(withLabels.includes(">20<"))
+  assert.ok(withLabels.includes(">44<")) // data label (44 is not an axis tick: ticks are 0,10,20,30,40,50)
+  checkAxisTicks(withLabels)
   chart.showValue = false
   const hidden = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
-  assert.equal(hidden.includes(">20<"), false)
+  assert.equal(hidden.includes(">44<"), false)
   assert.ok(hidden.includes(">Q2<"))
+  assert.ok(hidden.includes(">50<")) // y-axis tick remains when data labels are hidden
 
   chart.chartType = "line"
   chart.showValue = true
   const lineLabels = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
-  assert.ok(lineLabels.includes(">20<"))
+  assert.ok(lineLabels.includes(">44<"))
   assert.ok(lineLabels.includes("<polyline"))
+  checkAxisTicks(lineLabels)
   chart.showValue = false
   const lineHidden = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
-  assert.equal(lineHidden.includes(">20<"), false)
+  assert.equal(lineHidden.includes(">44<"), false)
   assert.ok(lineHidden.includes("<polyline"))
+  assert.ok(lineHidden.includes(">50<"))
 })
+
+function checkAxisTicks(svg) {
+  // values [12,20,31,44] -> deterministic axis 0..50 step 10 (same vals written into the PPTX)
+  for (const tick of ["0", "10", "20", "30", "40", "50"]) {
+    assert.ok(svg.includes(`>${tick}</text>`), `missing y-axis tick ${tick}`)
+  }
+  assert.ok(svg.includes('stroke-width="1"') && svg.includes(">50</text>"))
+}
 
 test("pie preview draws percent/value/category labels and respects legend/data label styling", async () => {
   const dir = await makeTempDir()

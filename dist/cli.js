@@ -248,6 +248,29 @@ function resolveColor(value, theme) {
   throw new Error(`unknown color ${JSON.stringify(value)}: expected 6-digit hex or a theme color token`);
 }
 
+// src/axis.js
+function clean(value) {
+  return Number(value.toPrecision(12));
+}
+function computeValueAxisScale(values) {
+  const numbers = (Array.isArray(values) ? values : []).filter((value) => typeof value === "number" && Number.isFinite(value));
+  const dataMin = Math.min(0, ...numbers);
+  let dataMax = Math.max(0, ...numbers);
+  if (dataMin === dataMax) dataMax = dataMin + 1;
+  const range = Math.max(dataMax - dataMin, 1e-9);
+  const rawStep = range / 5;
+  const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const candidate = [1, 2, 5, 10].map((factor) => factor * magnitude).find((step2) => step2 >= rawStep - 1e-12) ?? 10 * magnitude;
+  const step = clean(candidate);
+  const min = dataMin < 0 ? clean(Math.floor(dataMin / step) * step) : 0;
+  let max = clean(Math.ceil(dataMax / step) * step);
+  if (max <= min) max = clean(min + step);
+  const count = Math.max(1, Math.round((max - min) / step));
+  const ticks = [];
+  for (let i = 0; i <= count; i += 1) ticks.push(clean(min + i * step));
+  return { min, max, step, ticks };
+}
+
 // src/spec.js
 var ELEMENT_TYPE_SET = new Set(ELEMENT_TYPES);
 var CHART_TYPE_SET = new Set(CHART_TYPES);
@@ -715,6 +738,7 @@ function compileChart({ pptx, slide, element, theme }) {
   const isPie = element.chartType === "pie";
   const showValue = isPie ? element.showValue === true : element.showValue ?? true;
   const showPercent = isPie ? element.showPercent ?? (element.showValue === true ? false : true) : false;
+  const muted = resolveColor("muted", theme);
   const options = {
     ...baseProps(element),
     chartColors: palette,
@@ -724,16 +748,31 @@ function compileChart({ pptx, slide, element, theme }) {
     showSerName: element.showSeriesName === true,
     dataLabelColor: resolveColor(element.dataLabelColor ?? "fg", theme),
     dataLabelFontSize: element.dataLabelFontSize ?? 10,
-    catAxisLabelColor: resolveColor("muted", theme),
-    valAxisLabelColor: resolveColor("muted", theme),
+    dataLabelFontFace: theme.font,
+    catAxisLabelColor: muted,
+    valAxisLabelColor: muted,
+    catAxisLabelFontFace: theme.font,
+    valAxisLabelFontFace: theme.font,
+    catAxisLabelFontSize: 12,
+    valAxisLabelFontSize: 12,
     valGridLine: { style: "none" },
     catGridLine: { style: "none" },
     legendColor: resolveColor(element.legendColor ?? "fg", theme),
-    legendFontSize: element.legendFontSize ?? 10
+    legendFontSize: element.legendFontSize ?? 10,
+    legendFontFace: theme.font
   };
   if (isPie) {
     options.showPercent = showPercent;
     options.showLabel = element.showCategoryName === true;
+  } else {
+    const axis = computeValueAxisScale(element.values);
+    options.valAxisMinVal = axis.min;
+    options.valAxisMaxVal = axis.max;
+    options.valAxisMajorUnit = axis.step;
+    options.valAxisLineShow = true;
+    options.catAxisLineShow = true;
+    options.valAxisLineColor = muted;
+    options.catAxisLineColor = muted;
   }
   slide.addChart(chartType, data, options);
 }
@@ -866,6 +905,37 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     if (m) return element.type === "table" && !!element.rows[Number(m[1])] && Number(m[2]) >= 0 && Number(m[2]) < element.rows[0].length;
     return false;
   }
+  function cleanNum(value) { return Number(value.toPrecision(12)); }
+  function computeValueAxis(values) {
+    var numbers = (values || []).filter(function (v) { return typeof v === "number" && isFinite(v); });
+    var dataMin = Math.min.apply(null, [0].concat(numbers));
+    var dataMax = Math.max.apply(null, [0].concat(numbers));
+    if (dataMin === dataMax) dataMax = dataMin + 1;
+    var range = Math.max(dataMax - dataMin, 1e-9);
+    var rawStep = range / 5;
+    var magnitude = Math.pow(10, Math.floor(Math.log(rawStep) / Math.LN10));
+    var factors = [1, 2, 5, 10];
+    var step = null;
+    for (var i = 0; i < factors.length; i++) {
+      var candidate = factors[i] * magnitude;
+      if (candidate >= rawStep - 1e-12) { step = candidate; break; }
+    }
+    if (step === null) step = 10 * magnitude;
+    step = cleanNum(step);
+    var min = dataMin < 0 ? cleanNum(Math.floor(dataMin / step) * step) : 0;
+    var max = cleanNum(Math.ceil(dataMax / step) * step);
+    if (max <= min) max = cleanNum(min + step);
+    var count = Math.max(1, Math.round((max - min) / step));
+    var ticks = [];
+    for (var k = 0; k <= count; k++) ticks.push(cleanNum(min + k * step));
+    return { min: min, max: max, step: step, ticks: ticks };
+  }
+  function formatAxisTick(value, step) {
+    var decimals = Math.max(0, -Math.floor(Math.log(step) / Math.LN10 + 1e-12));
+    var rounded = Number(value.toFixed(Math.min(decimals, 10)));
+    return String(rounded === 0 ? 0 : rounded);
+  }
+
   function markPart(node, element, part) {
     node.setAttribute("data-part", part);
     if (node.classList) node.classList.add("part");
@@ -1093,22 +1163,73 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
       return;
     }
 
+    // XY charts (bar / line): the value axis + plot layout mirror the compiler's valAxisMinVal/MaxVal/MajorUnit
+    // (same computeValueAxis algorithm) so tick labels, axis lines and bar/point heights match the exported PPTX.
+    var showValue = element.showValue !== false;
+    var axis = computeValueAxis(values);
+    var axisFontPx = 12 * PT_TO_PX;
+    var tickLabels = axis.ticks.map(function (t) { return formatAxisTick(t, axis.step); });
+    var maxLabelLen = 1;
+    tickLabels.forEach(function (t) { if (t.length > maxLabelLen) maxLabelLen = t.length; });
+    var totalW = element.w * PX_PER_IN;
+    var totalH = element.h * PX_PER_IN;
+    var padLeft = Math.ceil(maxLabelLen * axisFontPx * 0.62 + 10);
+    var padRight = 10;
+    var padTop = Math.ceil(axisFontPx * 0.9);
+    var padBottom = Math.ceil(axisFontPx + 12);
+    var plotW = Math.max(1, totalW - padLeft - padRight);
+    var plotH = Math.max(1, totalH - padTop - padBottom);
+    var yFor = function (value) { return plotH - ((value - axis.min) / (axis.max - axis.min)) * plotH; };
+    var axisLine = mutedColor;
+    var chartFont = '"' + (theme.font || "Microsoft YaHei") + '", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+    var xy = el("div", "chart-xy");
+    xy.style.fontFamily = chartFont;
+
+    var yLine = el("div", "chart-axis-line chart-yaxis-line");
+    yLine.style.left = padLeft + "px";
+    yLine.style.top = padTop + "px";
+    yLine.style.height = plotH + "px";
+    yLine.style.background = axisLine;
+    xy.appendChild(yLine);
+    var xLine = el("div", "chart-axis-line chart-xaxis-line");
+    xLine.style.left = padLeft + "px";
+    xLine.style.top = (padTop + plotH) + "px";
+    xLine.style.width = plotW + "px";
+    xLine.style.background = axisLine;
+    xy.appendChild(xLine);
+    axis.ticks.forEach(function (tick, ti) {
+      var ty = padTop + yFor(tick);
+      var tickMark = el("span", "chart-ytick");
+      tickMark.style.left = (padLeft - 4) + "px";
+      tickMark.style.top = ty.toFixed(2) + "px";
+      tickMark.style.background = axisLine;
+      xy.appendChild(tickMark);
+      var tickLabel = el("span", "chart-ylabel", tickLabels[ti]);
+      tickLabel.style.left = "0";
+      tickLabel.style.width = Math.max(0, padLeft - 8) + "px";
+      tickLabel.style.top = ty.toFixed(2) + "px";
+      tickLabel.style.fontSize = axisFontPx.toFixed(1) + "px";
+      tickLabel.style.color = mutedColor;
+      xy.appendChild(tickLabel);
+    });
+
+    var plot = el("div", "chart-plot");
+    plot.style.left = padLeft + "px";
+    plot.style.top = padTop + "px";
+    plot.style.width = plotW + "px";
+    plot.style.height = plotH + "px";
+
     if (element.chartType === "line") {
-      var lineWrap = el("div", "chart-line");
-      var plot = el("div", "line-plot");
       var lineSvg = document.createElementNS(svgNS, "svg");
       lineSvg.setAttribute("viewBox", "0 0 100 60");
       lineSvg.setAttribute("preserveAspectRatio", "none");
       lineSvg.setAttribute("class", "line-svg");
-      var max = Math.max.apply(null, values.concat([1]));
-      var min = Math.min.apply(null, values.concat([0]));
-      var span = (max - min) || 1;
       var coords = values.map(function (v, i) {
-        var px = values.length <= 1 ? 50 : (i / (values.length - 1)) * 100;
-        var py = 52 - ((v - min) / span) * 38;
-        return { x: px, y: py, value: v };
+        var xPct = values.length <= 1 ? 50 : (i / (values.length - 1)) * 100;
+        var ratio = (v - axis.min) / (axis.max - axis.min);
+        return { x: xPct, y: (1 - ratio) * 100, ySvg: (1 - ratio) * 60, value: v, i: i };
       });
-      var pts = coords.map(function (p) { return p.x.toFixed(2) + "," + p.y.toFixed(2); }).join(" ");
+      var pts = coords.map(function (p) { return p.x.toFixed(2) + "," + p.ySvg.toFixed(2); }).join(" ");
       var area = document.createElementNS(svgNS, "polygon");
       area.setAttribute("points", "0,60 " + pts + " 100,60");
       area.setAttribute("fill", palette[0]);
@@ -1122,11 +1243,21 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
       poly.setAttribute("vector-effect", "non-scaling-stroke");
       lineSvg.appendChild(poly);
       plot.appendChild(lineSvg);
-      // Points and value labels are HTML (not SVG) so the non-uniform SVG stretch never distorts markers/text.
-      coords.forEach(function (p, i) {
+      var lineLabels = el("div", "chart-x-labels line-labels");
+      lineLabels.style.left = padLeft + "px";
+      lineLabels.style.top = (padTop + plotH + 3) + "px";
+      lineLabels.style.width = plotW + "px";
+      lineLabels.style.height = padBottom + "px";
+      coords.forEach(function (p) {
+        var xtick = el("span", "chart-xtick");
+        xtick.style.left = (padLeft + (p.x / 100) * plotW).toFixed(2) + "px";
+        xtick.style.top = (padTop + plotH) + "px";
+        xtick.style.background = axisLine;
+        xy.appendChild(xtick);
+
         var point = el("div", "line-point");
         point.style.left = p.x.toFixed(2) + "%";
-        point.style.top = ((p.y / 60) * 100).toFixed(2) + "%";
+        point.style.top = p.y.toFixed(2) + "%";
         var hit = el("span", "line-hit");
         var dot = el("span", "line-dot");
         dot.style.background = palette[0];
@@ -1138,48 +1269,77 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
           valueSpan.style.fontSize = dataLabelFontPx.toFixed(1) + "px";
           point.appendChild(valueSpan);
         }
-        markPart(point, element, "value:" + i);
+        markPart(point, element, "value:" + p.i);
         plot.appendChild(point);
+
+        var label = el("span", "cat-label", labels[p.i] === undefined ? "" : labels[p.i]);
+        label.style.position = "absolute";
+        label.style.left = p.x.toFixed(2) + "%";
+        if (values.length > 1 && p.i === 0) label.style.transform = "translateX(0)";
+        else if (values.length > 1 && p.i === values.length - 1) label.style.transform = "translateX(-100%)";
+        else label.style.transform = "translateX(-50%)";
+        label.style.top = "0";
+        label.style.fontSize = axisFontPx.toFixed(1) + "px";
+        label.style.color = mutedColor;
+        label.style.whiteSpace = "nowrap";
+        label.style.maxWidth = "32%";
+        label.style.overflow = "hidden";
+        label.style.textOverflow = "ellipsis";
+        markPart(label, element, "label:" + p.i);
+        lineLabels.appendChild(label);
       });
-      lineWrap.appendChild(plot);
-      var lineLabels = el("div", "chart-labels");
-      lineLabels.style.color = mutedColor;
-      labels.forEach(function (label, i) {
-        var span = el("span", "", label);
-        markPart(span, element, "label:" + i);
-        lineLabels.appendChild(span);
-      });
-      lineWrap.appendChild(lineLabels);
-      node.appendChild(lineWrap);
+      xy.appendChild(plot);
+      xy.appendChild(lineLabels);
+      node.appendChild(xy);
       return;
     }
 
+    // bar / column chart
     var bars = el("div", "chart-bars");
-    var maxV = Math.max.apply(null, values.concat([0.0001]));
-    var reservePx = showPointLabels ? 36 : 18;
+    var slotW = plotW / values.length;
+    var barLabels = el("div", "chart-x-labels bar-labels");
+    barLabels.style.left = padLeft + "px";
+    barLabels.style.top = (padTop + plotH + 3) + "px";
+    barLabels.style.width = plotW + "px";
+    barLabels.style.height = padBottom + "px";
+    for (var bi = 0; bi <= values.length; bi++) {
+      var catTick = el("span", "chart-xtick");
+      catTick.style.left = (padLeft + slotW * bi).toFixed(2) + "px";
+      catTick.style.top = (padTop + plotH) + "px";
+      catTick.style.background = axisLine;
+      xy.appendChild(catTick);
+    }
     values.forEach(function (value, i) {
+      var ratio = Math.max(0, Math.min(1, (value - axis.min) / (axis.max - axis.min)));
+      var hPct = ratio * 100;
       var col = el("div", "bar-col");
+      var bar = el("div", "bar");
+      bar.style.height = hPct.toFixed(2) + "%";
+      // PptxGenJS colors single-series bars point-by-point from chartColors (dPt per bar).
+      bar.style.background = palette[i % palette.length];
+      markPart(bar, element, "value:" + i);
+      col.appendChild(bar);
       if (showPointLabels) {
         var val = el("div", "bar-val", value);
+        val.style.left = "50%";
+        val.style.bottom = "calc(" + hPct.toFixed(2) + "% + 3px)";
         val.style.color = dataLabelColor;
         val.style.fontSize = dataLabelFontPx.toFixed(1) + "px";
         markPart(val, element, "value:" + i);
         col.appendChild(val);
       }
-      var bar = el("div", "bar");
-      var h = Math.max(4, (value / maxV) * 100);
-      bar.style.height = "calc(" + h.toFixed(1) + "% - " + reservePx + "px)";
-      // PptxGenJS colors single-series bars point-by-point from chartColors (dPt per bar).
-      bar.style.background = palette[i % palette.length];
-      markPart(bar, element, "value:" + i);
-      var cat = el("div", "bar-cat", labels[i] === undefined ? "" : labels[i]);
+      bars.appendChild(col);
+
+      var cat = el("span", "cat-label bar-cat", labels[i] === undefined ? "" : labels[i]);
+      cat.style.fontSize = axisFontPx.toFixed(1) + "px";
       cat.style.color = mutedColor;
       markPart(cat, element, "label:" + i);
-      col.appendChild(bar);
-      col.appendChild(cat);
-      bars.appendChild(col);
+      barLabels.appendChild(cat);
     });
-    node.appendChild(bars);
+    plot.appendChild(bars);
+    xy.appendChild(plot);
+    xy.appendChild(barLabels);
+    node.appendChild(xy);
   }
 
   function renderImage(node, element) {
@@ -1917,30 +2077,35 @@ button { font-family: inherit; }
 .part { cursor: pointer; }
 .preview-table th.part:hover, .preview-table td.part:hover { box-shadow: inset 0 0 0 2px #2563eb; }
 .preview-table th.part-selected, .preview-table td.part-selected { box-shadow: inset 0 0 0 3px #f97316 !important; }
-.chart-bars { display: flex; align-items: flex-end; gap: 8px; width: 100%; height: 100%; padding: 8px 10px; }
-.bar-col { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 2px; font-size: 11px; line-height: 1.1; }
-.bar { flex: 0 0 auto; width: 70%; max-width: 46px; min-height: 3px; border-radius: 3px 3px 0 0; }
-.bar-val { flex: 0 0 auto; padding: 1px 3px; border-radius: 3px; }
-.bar-cat { flex: 0 0 auto; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 3px; border-radius: 3px; }
+.chart-xy { position: relative; width: 100%; height: 100%; overflow: hidden; }
+.chart-axis-line { position: absolute; pointer-events: none; }
+.chart-yaxis-line { width: 1px; }
+.chart-xaxis-line { height: 1px; }
+.chart-ytick { position: absolute; width: 4px; height: 1px; pointer-events: none; }
+.chart-xtick { position: absolute; width: 1px; height: 4px; pointer-events: none; }
+.chart-ylabel { position: absolute; transform: translateY(-50%); text-align: right; line-height: 1; white-space: nowrap; pointer-events: none; }
+.chart-plot { position: absolute; }
+.chart-bars { position: absolute; inset: 0; display: flex; align-items: stretch; gap: 8px; }
+.bar-col { position: relative; flex: 1 1 0; min-width: 0; height: 100%; }
+.bar { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 70%; max-width: 46px; min-height: 2px; border-radius: 3px 3px 0 0; }
+.bar-val { position: absolute; transform: translateX(-50%); padding: 1px 3px; border-radius: 3px; line-height: 1.1; white-space: nowrap; }
+.chart-x-labels { position: absolute; overflow: hidden; }
+.chart-x-labels.bar-labels { display: flex; align-items: flex-start; }
+.chart-x-labels.bar-labels .cat-label { flex: 1 1 0; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 2px; box-sizing: border-box; line-height: 1.15; border-radius: 3px; }
+.chart-x-labels.line-labels .cat-label { line-height: 1.15; border-radius: 3px; cursor: pointer; }
 .bar.part:hover { filter: brightness(1.08); outline: 2px solid rgba(37, 99, 235, 0.85); outline-offset: 1px; }
 .bar.part-selected { outline: 3px solid #f97316; outline-offset: 1px; }
-.bar-val.part:hover, .bar-cat.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); }
-.bar-val.part-selected, .bar-cat.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c !important; }
-.chart-line { width: 100%; height: 100%; display: flex; flex-direction: column; padding: 8px 12px 6px; }
-.line-plot { position: relative; flex: 1 1 auto; min-height: 0; margin: 0 4px; }
+.bar-val.part:hover, .cat-label.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); }
+.bar-val.part-selected, .cat-label.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c !important; }
 .line-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }
 .line-point { position: absolute; width: 0; height: 0; }
 .line-hit { position: absolute; left: -13px; top: -13px; width: 26px; height: 26px; border-radius: 50%; }
 .line-dot { position: absolute; left: -5.5px; top: -5.5px; width: 11px; height: 11px; border-radius: 50%; box-shadow: 0 0 0 2px #ffffff; pointer-events: none; }
-.line-val { position: absolute; left: 0; bottom: 9px; transform: translateX(-50%); font-size: 11px; line-height: 1.1; white-space: nowrap; padding: 1px 3px; border-radius: 3px; cursor: pointer; }
+.line-val { position: absolute; left: 0; bottom: 9px; transform: translateX(-50%); line-height: 1.1; white-space: nowrap; padding: 1px 3px; border-radius: 3px; cursor: pointer; }
 .line-point.part:hover .line-dot { box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(37, 99, 235, 0.85); }
 .line-point.part:hover .line-val { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); }
 .line-point.part-selected .line-dot { background: #f97316 !important; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #f97316; }
 .line-point.part-selected .line-val { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c !important; font-weight: 700; }
-.chart-labels { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: #64748b; padding: 4px 2px 0; overflow: hidden; }
-.chart-labels span { padding: 1px 4px; border-radius: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chart-labels span.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); color: #1d4ed8; }
-.chart-labels span.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c; }
 .chart-pie { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 10px; }
 .pie-wrap { position: relative; height: 88%; aspect-ratio: 1 / 1; flex: 0 0 auto; max-width: 58%; }
 .chart-pie.no-legend .pie-wrap { max-width: 100%; }

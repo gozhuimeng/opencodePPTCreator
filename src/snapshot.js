@@ -3,6 +3,7 @@ import fsSync from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { CHART_PALETTE_TOKENS, DEFAULT_DECK, SLIDE_H, SLIDE_W } from "./constants.js"
+import { computeValueAxisScale, formatAxisTick } from "./axis.js"
 import { resolveColor } from "./color.js"
 import { DeckError, isFiniteNumber } from "./errors.js"
 import { loadSpec } from "./store.js"
@@ -444,34 +445,48 @@ function renderChartElement(element, theme, defs, resolveFont) {
     return `<g clip-path="url(#${clipId})">${parts.join("")}</g>`
   }
 
-  const padX = 12
-  const padTop = 18
-  const padBottom = 24
-  const plotX = x + padX
-  const plotRight = x + w - padX
+  // XY charts (bar / line): value axis + plot layout come from the same computeValueAxisScale() that the compiler
+  // writes into valAxisMinVal / valAxisMaxVal / valAxisMajorUnit, so preview ticks match the exported PPTX.
+  const axis = computeValueAxisScale(values)
+  const axisFontPx = 12 * PT_PX
+  const tickLabels = axis.ticks.map((tick) => formatAxisTick(tick, axis.step))
+  const maxLabelLength = Math.max(...tickLabels.map((label) => label.length), 1)
+  const padLeft = Math.ceil(maxLabelLength * axisFontPx * 0.62 + 10)
+  const padRight = 10
+  const padTop = Math.ceil(axisFontPx * 0.9)
+  const padBottom = Math.ceil(axisFontPx + 14)
+  const plotX = x + padLeft
+  const plotRight = x + w - padRight
   const plotTop = y + padTop
   const plotBottom = y + h - padBottom
   const plotW = Math.max(1, plotRight - plotX)
   const plotH = Math.max(1, plotBottom - plotTop)
-  const labelFont = Math.max(10, Math.min(13, h * 0.085))
+  const yFor = (value) => plotBottom - ((value - axis.min) / (axis.max - axis.min)) * plotH
+  const axisLine = `#${resolveColor("muted", theme)}`
   const valueColor = dataLabelColor
-  parts.push(`<line x1="${num(plotX)}" y1="${num(plotBottom)}" x2="${num(plotRight)}" y2="${num(plotBottom)}" stroke="${border}" stroke-width="1"/>`)
-
-  const labelY = plotBottom + labelFont + 4
   const showValue = element.showValue ?? true
+  const catFontPx = axisFontPx
+
+  // value axis line + baseline + ticks
+  parts.push(`<line x1="${num(plotX)}" y1="${num(plotTop)}" x2="${num(plotX)}" y2="${num(plotBottom)}" stroke="${axisLine}" stroke-width="1"/>`)
+  parts.push(`<line x1="${num(plotX)}" y1="${num(plotBottom)}" x2="${num(plotRight)}" y2="${num(plotBottom)}" stroke="${axisLine}" stroke-width="1"/>`)
+  axis.ticks.forEach((tick, i) => {
+    const ty = yFor(tick)
+    parts.push(`<line x1="${num(plotX - 4)}" y1="${num(ty)}" x2="${num(plotX)}" y2="${num(ty)}" stroke="${axisLine}" stroke-width="1"/>`)
+    parts.push(textLineSvg({ text: tickLabels[i], x: plotX - 7, y: ty + axisFontPx * 0.36, fontPx: axisFontPx, fill: axisColor, anchor: "end", font }))
+  })
+
+  const labelY = plotBottom + catFontPx + 4
   if (element.chartType === "line") {
-    const min = Math.min(...values)
-    const max = Math.max(...values)
-    const span = max - min || Math.abs(max) || 1
     const points = values.map((value, i) => {
       const px = values.length === 1 ? plotX + plotW / 2 : plotX + (i / (values.length - 1)) * plotW
-      const py = plotBottom - ((value - min) / span) * plotH
-      return { px, py, value }
+      return { px, py: yFor(value), value, i }
     })
     const poly = points.map((p) => `${num(p.px)},${num(p.py)}`).join(" ")
     parts.push(`<polygon points="${num(plotX)},${num(plotBottom)} ${poly} ${num(plotRight)},${num(plotBottom)}" fill="${palette[0]}" fill-opacity="0.12"/>`)
     parts.push(`<polyline points="${poly}" fill="none" stroke="${palette[0]}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`)
-    points.forEach((p, i) => {
+    for (const p of points) parts.push(`<line x1="${num(p.px)}" y1="${num(plotBottom)}" x2="${num(p.px)}" y2="${num(plotBottom + 4)}" stroke="${axisLine}" stroke-width="1"/>`)
+    points.forEach((p) => {
       parts.push(`<circle cx="${num(p.px)}" cy="${num(p.py)}" r="3.2" fill="${palette[0]}"/>`)
       if (showValue) {
         const short = String(p.value).length > 7 ? String(p.value).slice(0, 6) + "…" : String(p.value)
@@ -487,19 +502,22 @@ function renderChartElement(element, theme, defs, resolveFont) {
           }),
         )
       }
-      const label = labels[i] ?? ""
-      parts.push(textLineSvg({ text: label.length > 10 ? label.slice(0, 9) + "…" : label, x: p.px, y: labelY, fontPx: labelFont, fill: axisColor, anchor: "middle", font }))
+      const label = labels[p.i] ?? ""
+      parts.push(textLineSvg({ text: label.length > 12 ? label.slice(0, 11) + "…" : label, x: p.px, y: labelY, fontPx: catFontPx, fill: axisColor, anchor: "middle", font }))
     })
     return `<g clip-path="url(#${clipId})">${parts.join("")}</g>`
   }
 
   // bar / column chart (single series)
-  const maxValue = Math.max(...values, 0)
-  const scaleMax = maxValue > 0 ? maxValue : Math.max(...values.map((v) => Math.abs(v)), 1)
   const slotW = plotW / values.length
   const barW = Math.max(4, Math.min(slotW * 0.58, 52))
+  for (let i = 0; i <= values.length; i += 1) {
+    const tx = plotX + slotW * i
+    parts.push(`<line x1="${num(tx)}" y1="${num(plotBottom)}" x2="${num(tx)}" y2="${num(plotBottom + 4)}" stroke="${axisLine}" stroke-width="1"/>`)
+  }
   values.forEach((value, i) => {
-    const height = Math.max(1, (Math.max(0, value) / scaleMax) * plotH)
+    const ratio = Math.max(0, Math.min(1, (value - axis.min) / (axis.max - axis.min)))
+    const height = Math.max(1, ratio * plotH)
     const barX = plotX + slotW * i + (slotW - barW) / 2
     const barY = plotBottom - height
     // PptxGenJS colors single-series bars point-by-point from chartColors (dPt per bar), so match that in previews.
@@ -519,7 +537,7 @@ function renderChartElement(element, theme, defs, resolveFont) {
       )
     }
     const label = labels[i] ?? ""
-    parts.push(textLineSvg({ text: label.length > 10 ? label.slice(0, 9) + "…" : label, x: plotX + slotW * i + slotW / 2, y: labelY, fontPx: labelFont, fill: axisColor, anchor: "middle", font }))
+    parts.push(textLineSvg({ text: label.length > 12 ? label.slice(0, 11) + "…" : label, x: plotX + slotW * (i + 0.5), y: labelY, fontPx: catFontPx, fill: axisColor, anchor: "middle", font }))
   })
   return `<g clip-path="url(#${clipId})">${parts.join("")}</g>`
 }

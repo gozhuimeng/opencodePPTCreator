@@ -5,6 +5,7 @@ import PptxGenJS from "pptxgenjs"
 import JSZip from "jszip"
 import { CHART_PALETTE_TOKENS, PLUGIN_NAME, PLUGIN_VERSION, SLIDE_H, SLIDE_W } from "./constants.js"
 import { resolveColor } from "./color.js"
+import { computeValueAxisScale } from "./axis.js"
 import { DeckError } from "./errors.js"
 import { assertValidSpec, normalizeSpec } from "./spec.js"
 
@@ -182,6 +183,7 @@ function compileChart({ pptx, slide, element, theme }) {
   // (avoids duplicate "40 40%" labels for specs that used showValue before pie supported it).
   const showPercent = isPie ? (element.showPercent ?? (element.showValue === true ? false : true)) : false
 
+  const muted = resolveColor("muted", theme)
   const options = {
     ...baseProps(element),
     chartColors: palette,
@@ -191,16 +193,32 @@ function compileChart({ pptx, slide, element, theme }) {
     showSerName: element.showSeriesName === true,
     dataLabelColor: resolveColor(element.dataLabelColor ?? "fg", theme),
     dataLabelFontSize: element.dataLabelFontSize ?? 10,
-    catAxisLabelColor: resolveColor("muted", theme),
-    valAxisLabelColor: resolveColor("muted", theme),
+    dataLabelFontFace: theme.font,
+    catAxisLabelColor: muted,
+    valAxisLabelColor: muted,
+    catAxisLabelFontFace: theme.font,
+    valAxisLabelFontFace: theme.font,
+    catAxisLabelFontSize: 12,
+    valAxisLabelFontSize: 12,
     valGridLine: { style: "none" },
     catGridLine: { style: "none" },
     legendColor: resolveColor(element.legendColor ?? "fg", theme),
     legendFontSize: element.legendFontSize ?? 10,
+    legendFontFace: theme.font,
   }
   if (isPie) {
     options.showPercent = showPercent
     options.showLabel = element.showCategoryName === true
+  } else {
+    // Fix the value axis explicitly so PPTX renderers and our previews share identical tick values.
+    const axis = computeValueAxisScale(element.values)
+    options.valAxisMinVal = axis.min
+    options.valAxisMaxVal = axis.max
+    options.valAxisMajorUnit = axis.step
+    options.valAxisLineShow = true
+    options.catAxisLineShow = true
+    options.valAxisLineColor = muted
+    options.catAxisLineColor = muted
   }
 
   slide.addChart(chartType, data, options)

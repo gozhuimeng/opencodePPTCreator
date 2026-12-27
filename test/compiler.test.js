@@ -93,6 +93,9 @@ test("normalizeChartCategoryRefs converts bar multiLvlStrRef categories to strRe
   }
   const barChart = await zip.file(chartFiles[0]).async("string")
   assert.match(barChart, /<c:barChart>/)
+  // values [12,20,31,44] -> fixed axis 0..50 step 10 shared with the previews
+  assert.match(barChart, /<c:valAx>[\s\S]*?<c:scaling><c:orientation val="minMax"\/><c:max val="50"\/><c:min val="0"\/>\s*<\/c:scaling>[\s\S]*?<c:majorUnit val="10"\/>/)
+  assert.ok(barChart.includes('<a:srgbClr val="64748B"/>'))
   assert.match(barChart, /<c:cat>\s*<c:strRef>/)
   assert.match(barChart, /<c:strCache><c:ptCount val="4"\/>/)
   for (const label of ["Q1", "Q2", "Q3", "Q4"]) assert.ok(barChart.includes(`<c:v>${label}</c:v>`))

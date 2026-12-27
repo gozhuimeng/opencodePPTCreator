@@ -222,6 +222,7 @@ node bin/opencode-ppt.js review --deck main
 - 输出：`decks/<deck>/out/snapshots/<slide>.png`；默认 `scale=1.5` → 1920×1080；`scale=1` → 1280×720。
 - 渲染内容：背景、文本（按字宽近似折行、对齐、项目符号、垂直对齐、裁剪、`lineSpacing`/`lineSpacingMultiple`/段间距）、矩形、表格、柱状/折线/饼图、内嵌/文件图片、透明度。
 - **图表预览与导出对齐**：单系列 bar 逐柱取色（`chartColors` 顺序，与导出的 `c:dPt` 一致）；line 使用首个颜色；`showValue` 同时控制 bar/line 数值标签与导出；pie 支持 `showPercent` / `showValue` / `showCategoryName` / `showSeriesName` 数据标签（默认显示百分比），预览在扇区上绘制同样文字；`legendFontSize` / `dataLabelFontSize` / `legendColor` / `dataLabelColor` 同时作用于预览与导出。编译后会把 bar/line 分类引用的 `<c:multiLvlStrRef>` 规范化为 `<c:strRef>`，避免部分查看器把分类显示成 1/2/3/4。
+- **数值轴（Y 轴）对齐**：bar/line 的数值轴由 `computeValueAxisScale(values)` 统一计算（`0..nice`，5 等分），同一结果写入 PPTX 的 `valAxisMinVal` / `valAxisMaxVal` / `valAxisMajorUnit` 并由预览绘制：Y 轴竖线、刻度、刻度标签、X 轴基线、分类刻度、分类标签；轴线/刻度/轴标签统一使用 `muted` 色，轴标签 12pt、主题字体；数据标签与图例也显式使用主题字体。预览与导出的柱子高度、折线点位置、刻度文字因此来自同一套刻度，不再出现“一边有坐标系另一边没有”。
 - 返回的是路径而不是内联图片；模型用 OpenCode 内置 `read` 工具读取 PNG 路径即可获得图像输入。工具描述里已写明这一步。
 - 它是**接近的视觉预览**，不是 PowerPoint 像素级截图：字体度量、自动缩字、行距、表格行高、图表样式与 PowerPoint 存在差异；最终版式仍建议在 PowerPoint/WPS 中抽查。
 - 字体适配：resvg 只认已安装的精确字体族，不会像浏览器那样沿 CSS 回退。截图时会探测系统字体并挑选最接近的已安装字体：
@@ -264,7 +265,7 @@ opencode-ppt --help
 
 **验证状态（如实说明）**：
 
-- 已在 Linux（Arch，Node v26.13.1，OpenCode v2.6.7）完成：`npm test` 51 项全部通过；本地浏览器交互检查 72 项全部通过（真实 Chromium 驱动 review 页面：43 项覆盖悬停/选中 overlay 不遮挡文本框、响应式缩放 1024/800 宽度、条形/折线/饼图/表格子目标批注、新 ops 批量修改与刷新、静态模式；29 项覆盖 bar 逐柱配色与导出 `c:dPt` 一致、pie 数据标签、`showValue`/`showPercent`/字号颜色、文本行距段距、自动刷新、`set_slide`/`move_element`、分类 `strRef` 规范化、同步 rev/过期警告与重建恢复）；早前完整链路 E2E 21 项检查通过（脚本与截图在 `.test-backups/`）；OpenCode 日志确认本地路径插件成功 `loading plugin`（尚未做真实模型对话调用）。
+- 已在 Linux（Arch，Node v26.13.1，OpenCode v2.6.7）完成：`npm test` 53 项全部通过；本地浏览器交互检查 76 项全部通过（真实 Chromium 驱动 review 页面：43 项覆盖悬停/选中 overlay 不遮挡文本框、响应式缩放 1024/800 宽度、条形/折线/饼图/表格子目标批注、新 ops 批量修改与刷新、静态模式；33 项覆盖 bar 逐柱配色与导出 `c:dPt` 一致、pie 数据标签、`showValue`/`showPercent`/字号颜色、文本行距段距、自动刷新、`set_slide`/`move_element`、分类 `strRef` 规范化、数值轴刻度与轴线预览/导出对齐、同步 rev/过期警告与重建恢复）；早前完整链路 E2E 21 项检查通过（脚本与截图在 `.test-backups/`）；OpenCode 日志确认本地路径插件成功 `loading plugin`（尚未做真实模型对话调用）。
 - Windows / macOS 的真实机器 E2E **尚未执行**；上述跨平台措施来自代码审查与平台分支实现，不应当视为已在 Windows 上验证。发布前建议在 Windows 上至少跑：`npm test`、`node bin/opencode-ppt.js build --base <目录>`、`node bin/opencode-ppt.js review` 打开浏览器点击批注、以及一次 `ppt_snapshot` 查看中文截图。
 
 ---
@@ -274,7 +275,7 @@ opencode-ppt --help
 - 只能从零生成（当前用 PptxGenJS 编译 spec）；**不支持打开并保留任意已有 `.pptx` 的结构**（PptxGenJS 本身不支持回读已有文件）。套用公司 `.pptx` 模板、基于模板占位符填充属于后续能力，可评估第二后端（如 python-pptx）。
 - `.pptx` 是 `deck.json` 的编译产物：如果在 PowerPoint 里直接手改 `out/deck.pptx`，下次 `ppt_apply`/`ppt_render` 会覆盖；请通过评审页或 `deck.json` 修改。
 - 截图是 spec 预览而非 PowerPoint 渲染，细节可能与最终版略有差异（见上）。
-- 图表类型目前限 `bar` / `line` / `pie`，单系列；不支持多系列、组合图、散点/面积图、`dataLabelPosition`、自定义数据标签格式；`showPercent` 与 `showCategoryName` 仅对饼图生效（受 PptxGenJS 限制）；预览中长分类标签会截断显示而导出保留完整文本。
+- 图表类型目前限 `bar` / `line` / `pie`，单系列；不支持多系列、组合图、散点/面积图、`dataLabelPosition`、自定义数据标签格式；`showPercent` 与 `showCategoryName` 仅对饼图生效（受 PptxGenJS 限制）；预览中长分类标签会截断显示而导出保留完整文本。bar/line 数值轴由插件按数据固定计算（不支持手动指定轴范围/刻度，也不使用 PowerPoint 的自动轴算法），这是保证预览与导出一致的设计选择。
 - 图片仅支持位置/尺寸/`alt`；不支持裁剪、圆角、边框、阴影、等比适配等样式，替换图片需要 `remove` + `add`；文本框不支持富文本（整块统一样式）、字距/旋转；表格不支持合并单元格；矩形无圆角/阴影/渐变/旋转。
 - 尚未实现 PowerPoint 原生批注（classic comments）写入/读取；批注队列以 `annotations.json` 为准。
 - 无实时协同/鉴权；评审服务仅本机使用。静态 `review.html` 是快照，离线新增批注需“下载批注 JSON”手动覆盖，推荐用本地评审服务自动写回。
@@ -287,7 +288,7 @@ opencode-ppt --help
 ```bash
 npm install
 npm run build      # esbuild 打包 src/plugin.js -> dist/index.js，src/cli.js -> dist/cli.js
-npm test           # node --test，51 项单元/集成测试（含 PPTX XML/图表选项校验、分类 strRef 规范化、文本行距、构建 rev/同步状态、review server API、子目标 part 校验、新 ops、PNG 截图）
+npm test           # node --test，53 项单元/集成测试（含数值轴算法、PPTX XML/图表选项校验、分类 strRef 规范化、文本行距、构建 rev/同步状态、review server API、子目标 part 校验、新 ops、PNG 截图）
 ```
 
 E2E 测试目录（本机）：`/home/zephyr/Projects/Agent/test/opencode-ppt-creator-test/`，当前只保留 `opencode.json`（本地绝对路径加载插件），可直接作为空白项目测试。此前生成的 `e2e.mjs`、`screenshots/`、`decks/main/out/` 已备份到本仓库 `.test-backups/opencode-ppt-creator-test-<日期>/`（已加入 `.gitignore`，内含 `BACKUP-NOTE.md` 恢复命令）；`e2e.mjs` 覆盖完整链路（工具 → PPTX → snapshot → 浏览器评审 → 静态回退 → CLI）。

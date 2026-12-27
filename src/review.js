@@ -87,30 +87,35 @@ button { font-family: inherit; }
 .part { cursor: pointer; }
 .preview-table th.part:hover, .preview-table td.part:hover { box-shadow: inset 0 0 0 2px #2563eb; }
 .preview-table th.part-selected, .preview-table td.part-selected { box-shadow: inset 0 0 0 3px #f97316 !important; }
-.chart-bars { display: flex; align-items: flex-end; gap: 8px; width: 100%; height: 100%; padding: 8px 10px; }
-.bar-col { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 2px; font-size: 11px; line-height: 1.1; }
-.bar { flex: 0 0 auto; width: 70%; max-width: 46px; min-height: 3px; border-radius: 3px 3px 0 0; }
-.bar-val { flex: 0 0 auto; padding: 1px 3px; border-radius: 3px; }
-.bar-cat { flex: 0 0 auto; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 3px; border-radius: 3px; }
+.chart-xy { position: relative; width: 100%; height: 100%; overflow: hidden; }
+.chart-axis-line { position: absolute; pointer-events: none; }
+.chart-yaxis-line { width: 1px; }
+.chart-xaxis-line { height: 1px; }
+.chart-ytick { position: absolute; width: 4px; height: 1px; pointer-events: none; }
+.chart-xtick { position: absolute; width: 1px; height: 4px; pointer-events: none; }
+.chart-ylabel { position: absolute; transform: translateY(-50%); text-align: right; line-height: 1; white-space: nowrap; pointer-events: none; }
+.chart-plot { position: absolute; }
+.chart-bars { position: absolute; inset: 0; display: flex; align-items: stretch; gap: 8px; }
+.bar-col { position: relative; flex: 1 1 0; min-width: 0; height: 100%; }
+.bar { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 70%; max-width: 46px; min-height: 2px; border-radius: 3px 3px 0 0; }
+.bar-val { position: absolute; transform: translateX(-50%); padding: 1px 3px; border-radius: 3px; line-height: 1.1; white-space: nowrap; }
+.chart-x-labels { position: absolute; overflow: hidden; }
+.chart-x-labels.bar-labels { display: flex; align-items: flex-start; }
+.chart-x-labels.bar-labels .cat-label { flex: 1 1 0; min-width: 0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 2px; box-sizing: border-box; line-height: 1.15; border-radius: 3px; }
+.chart-x-labels.line-labels .cat-label { line-height: 1.15; border-radius: 3px; cursor: pointer; }
 .bar.part:hover { filter: brightness(1.08); outline: 2px solid rgba(37, 99, 235, 0.85); outline-offset: 1px; }
 .bar.part-selected { outline: 3px solid #f97316; outline-offset: 1px; }
-.bar-val.part:hover, .bar-cat.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); }
-.bar-val.part-selected, .bar-cat.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c !important; }
-.chart-line { width: 100%; height: 100%; display: flex; flex-direction: column; padding: 8px 12px 6px; }
-.line-plot { position: relative; flex: 1 1 auto; min-height: 0; margin: 0 4px; }
+.bar-val.part:hover, .cat-label.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); }
+.bar-val.part-selected, .cat-label.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c !important; }
 .line-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }
 .line-point { position: absolute; width: 0; height: 0; }
 .line-hit { position: absolute; left: -13px; top: -13px; width: 26px; height: 26px; border-radius: 50%; }
 .line-dot { position: absolute; left: -5.5px; top: -5.5px; width: 11px; height: 11px; border-radius: 50%; box-shadow: 0 0 0 2px #ffffff; pointer-events: none; }
-.line-val { position: absolute; left: 0; bottom: 9px; transform: translateX(-50%); font-size: 11px; line-height: 1.1; white-space: nowrap; padding: 1px 3px; border-radius: 3px; cursor: pointer; }
+.line-val { position: absolute; left: 0; bottom: 9px; transform: translateX(-50%); line-height: 1.1; white-space: nowrap; padding: 1px 3px; border-radius: 3px; cursor: pointer; }
 .line-point.part:hover .line-dot { box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(37, 99, 235, 0.85); }
 .line-point.part:hover .line-val { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); }
 .line-point.part-selected .line-dot { background: #f97316 !important; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #f97316; }
 .line-point.part-selected .line-val { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c !important; font-weight: 700; }
-.chart-labels { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: #64748b; padding: 4px 2px 0; overflow: hidden; }
-.chart-labels span { padding: 1px 4px; border-radius: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chart-labels span.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); color: #1d4ed8; }
-.chart-labels span.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c; }
 .chart-pie { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 10px; }
 .pie-wrap { position: relative; height: 88%; aspect-ratio: 1 / 1; flex: 0 0 auto; max-width: 58%; }
 .chart-pie.no-legend .pie-wrap { max-width: 100%; }
