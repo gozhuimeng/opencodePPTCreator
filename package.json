@@ -1,0 +1,49 @@
+{
+  "name": "@zephyr.m/opencode-ppt-creator",
+  "version": "0.0.1",
+  "description": "OpenCode plugin for creating editable PowerPoint decks: JSON deck spec, batch edits, visual snapshots, click-to-annotate review",
+  "type": "module",
+  "license": "MIT",
+  "author": "Zephyr.M.",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "pptx",
+    "powerpoint",
+    "slides",
+    "presentation",
+    "pptxgenjs"
+  ],
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "bin": {
+    "opencode-ppt": "./bin/opencode-ppt.js"
+  },
+  "engines": {
+    "opencode": ">=2.0.20 <3.0.0",
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.6.7",
+    "@resvg/resvg-js": "^2.6.2",
+    "pptxgenjs": "4.0.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "jszip": "^3.10.1"
+  }
+}

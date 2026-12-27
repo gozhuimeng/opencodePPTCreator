@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "annotations": [
+    {
+      "id": "a-0001",
+      "slide": "s02",
+      "target": "s02.kpi1",
+      "kind": "change_request",
+      "author": "dev",
+      "instruction": "数字改为 47%，标签改为「交付周期缩短 47%」",
+      "status": "open",
+      "createdAt": "2026-12-27T11:41:33.882Z",
+      "replies": []
+    },
+    {
+      "id": "a-0002",
+      "slide": "s01",
+      "target": "s01.title",
+      "kind": "question",
+      "author": "model",
+      "instruction": "年份口径确认：用 2026 还是 2027 财年？",
+      "status": "open",
+      "createdAt": "2026-12-27T11:41:33.883Z",
+      "replies": []
+    }
+  ]
+}

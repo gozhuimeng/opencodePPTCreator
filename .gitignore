@@ -1,0 +1,15 @@
+# Dependencies and package artifacts
+node_modules/
+*.tgz
+*.log
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Local test backups (not part of the package)
+.test-backups/
+
+# Generated demo outputs (regenerate with the CLI or tools)
+examples/**/out/
