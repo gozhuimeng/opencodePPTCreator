@@ -35,6 +35,69 @@ test("generateReviewHtml embeds spec + annotations safely and ships valid client
 
   assert.equal(REVIEW_CLIENT_SCRIPT.includes("</script"), false)
   assert.doesNotThrow(() => new Function(REVIEW_CLIENT_SCRIPT))
+
+  // Regression guards for the hover/selection overlay fix and responsive scaling.
+  assert.equal(html.includes(".el:hover"), false)
+  assert.equal(html.includes("z-index: 4"), false)
+  assert.equal(html.includes("z-index: 6"), false)
+  assert.ok(html.includes(".slide-overlay"))
+  assert.ok(html.includes("pointer-events: none"))
+  assert.ok(html.includes("transform: scale(var(--slide-scale, 1))"))
+  assert.ok(html.includes("width: calc(1120px * var(--slide-scale, 1))"))
+  // Sub-target annotation support in the client script.
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("selectPart"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("part-selected"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("cell:"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("ResizeObserver"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("part: state.selected && state.selectedPart ? state.selectedPart : null"))
+})
+
+test("review server persists part annotations and rejects invalid parts", async () => {
+  const baseDir = await makeTempDir()
+  const tools = Object.fromEntries(createDeckTools({ baseDir }).map((t) => [t.name, t]))
+  await tools.init.execute({ title: "Part Review Test" }, {})
+  const spec = makeBaseSpec()
+  await tools.apply.execute({ ops: spec.slides.map((slide) => ({ op: "add_slide", slide })) }, {})
+  const paths = getDeckPaths(baseDir, "main")
+  const server = await createReviewServer({ baseDir, deck: "main", port: 0 })
+  try {
+    const post = async (body) => {
+      const res = await fetch(`${server.url}api/annotations/add`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      return { status: res.status, body: await res.json() }
+    }
+    const add = await post({ target: "s02.chart", part: "value:1", kind: "change_request", author: "dev", instruction: "20 改成 25" })
+    assert.equal(add.status, 200)
+    assert.equal(add.body.annotation.part, "value:1")
+    assert.equal(add.body.annotation.target, "s02.chart")
+    assert.equal(add.body.annotation.slide, "s02")
+
+    const cell = await post({ target: "s02.table", part: "cell:2,1", author: "dev", instruction: "改为流程自动化" })
+    assert.equal(cell.status, 200)
+    assert.equal(cell.body.annotation.part, "cell:2,1")
+    assert.equal(cell.body.annotation.id, "a-0002")
+
+    const badIndex = await post({ target: "s02.chart", part: "value:9", instruction: "x" })
+    assert.equal(badIndex.status, 400)
+    assert.match(badIndex.body.error, /out of range for chart "s02\.chart"/)
+
+    const badKind = await post({ target: "s02.table", part: "value:0", instruction: "x" })
+    assert.equal(badKind.status, 400)
+    assert.match(badKind.body.error, /not valid for table "s02\.table"/)
+
+    const badElement = await post({ target: "s02.kpi1", part: "value:0", instruction: "x" })
+    assert.equal(badElement.status, 400)
+    assert.match(badElement.body.error, /only supported for chart and table/)
+
+    const onDisk = JSON.parse(await fs.readFile(paths.annotationsPath, "utf8"))
+    assert.deepEqual(onDisk.annotations.map((a) => a.part), ["value:1", "cell:2,1"])
+
+    const listed = JSON.parse((await tools.annotations.execute({ action: "list" }, {})).content)
+    assert.equal(listed.count, 2)
+    assert.equal(listed.annotations[0].part, "value:1")
+    assert.equal(listed.annotations[1].part, "cell:2,1")
+  } finally {
+    await server.close()
+  }
 })
 
 test("review server serves state/html, persists annotation mutations and protects assets", async () => {

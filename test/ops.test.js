@@ -111,6 +111,36 @@ test("cannot remove the last slide and unknown ops are rejected", () => {
   assert.throws(() => applyOps(single, []), /non-empty array/)
 })
 
+test("set_chart_point and set_table_cell change one point/cell per op", () => {
+  const spec = makeBaseSpec()
+  const before = JSON.stringify(spec)
+  const { spec: next, results } = applyOps(spec, [
+    { op: "set_chart_point", id: "s02.chart", index: 1, value: 25, label: "编辑" },
+    { op: "set_chart_point", id: "s02.chart", index: 0, label: "初始化" },
+    { op: "set_table_cell", id: "s02.table", row: 2, col: 1, text: "流程嵌入（新）" },
+    { op: "set_table_cell", id: "s02.table", row: 0, col: 2, text: "Owner" },
+  ])
+  assert.equal(JSON.stringify(spec), before)
+  assert.deepEqual(results.map((r) => r.targets[0]), ["s02.chart", "s02.chart", "s02.table", "s02.table"])
+  const chart = element(next, "s02.chart")
+  assert.deepEqual(chart.values, [12, 25, 31, 44])
+  assert.deepEqual(chart.labels, ["初始化", "编辑", "Q3", "Q4"])
+  const table = element(next, "s02.table")
+  assert.equal(table.rows[2][1], "流程嵌入（新）")
+  assert.equal(table.rows[0][2], "Owner")
+  // existing array identity/order is preserved, only the targeted entry changes
+  assert.equal(table.rows[1][1], "底座统一")
+
+  assert.throws(() => applyOps(spec, [{ op: "set_chart_point", id: "s02.kpi1", index: 0, value: 1 }]), /is text, not chart/)
+  assert.throws(() => applyOps(spec, [{ op: "set_chart_point", id: "s02.chart", index: 9, value: 1 }]), /index must be an integer between 0 and 3/)
+  assert.throws(() => applyOps(spec, [{ op: "set_chart_point", id: "s02.chart", index: 0 }]), /needs at least one of value or label/)
+  assert.throws(() => applyOps(spec, [{ op: "set_chart_point", id: "s02.chart", index: 0, value: "x" }]), /value must be a finite number/)
+  assert.throws(() => applyOps(spec, [{ op: "set_chart_point", id: "s02.chart", index: 0, label: "" }]), /label must be a non-empty string/)
+  assert.throws(() => applyOps(spec, [{ op: "set_table_cell", id: "s02.chart", row: 0, col: 0, text: "x" }]), /is chart, not table/)
+  assert.throws(() => applyOps(spec, [{ op: "set_table_cell", id: "s02.table", row: 9, col: 0, text: "x" }]), /row must be an integer between 0 and 3/)
+  assert.throws(() => applyOps(spec, [{ op: "set_table_cell", id: "s02.table", row: 0, col: 0 }]), /needs text/)
+})
+
 test("set_data updates table rows and chart values, set_style can restyle charts", () => {
   const spec = makeBaseSpec()
   const { spec: next } = applyOps(spec, [

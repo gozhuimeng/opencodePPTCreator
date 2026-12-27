@@ -46,42 +46,77 @@ button { font-family: inherit; }
   padding: 20px 24px 70px; max-width: 1720px; margin: 0 auto;
 }
 .slides-pane {
+  --slide-scale: 1;
   flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 26px;
   overflow-x: auto; padding-bottom: 10px;
 }
-.slide-block { width: 1120px; flex: 0 0 auto; }
+.slide-block { width: calc(1120px * var(--slide-scale, 1)); flex: 0 0 auto; }
 .slide-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; color: #475569; font-size: 13px; min-height: 20px; }
-.slide-label { font-weight: 700; color: #1e293b; }
-.slide-notes { color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 700px; }
-.slide-head .link-btn { margin-left: auto; }
-.slide-canvas {
-  position: relative; width: 1120px; height: 630px; overflow: hidden;
-  border-radius: 4px; background: #ffffff;
+.slide-label { font-weight: 700; color: #1e293b; white-space: nowrap; }
+.slide-notes { color: #64748b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.slide-head .link-btn { margin-left: auto; white-space: nowrap; }
+.slide-viewport {
+  position: relative; width: calc(1120px * var(--slide-scale, 1)); height: calc(630px * var(--slide-scale, 1));
+  overflow: hidden; border-radius: 4px; background: #ffffff;
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.08);
 }
+.slide-canvas {
+  position: absolute; left: 0; top: 0; width: 1120px; height: 630px; overflow: hidden;
+  background: #ffffff; transform: scale(var(--slide-scale, 1)); transform-origin: top left;
+}
+.slide-overlay { position: absolute; inset: 0; pointer-events: none; }
+.hl { position: absolute; display: none; box-sizing: border-box; border-radius: 2px; pointer-events: none; }
+.hl-hover { border: 2px solid rgba(37, 99, 235, 0.55); }
+.hl-selected { border: 3px solid #f97316; }
 .el {
   position: absolute; box-sizing: border-box; cursor: pointer; border-radius: 2px;
-  transition: outline-color 0.08s ease;
 }
 .el-inner { width: 100%; height: 100%; overflow: hidden; box-sizing: border-box; }
-.el:hover { outline: 2px solid rgba(37, 99, 235, 0.55); outline-offset: 1px; z-index: 4; }
-.el.selected { outline: 3px solid #f97316; outline-offset: 1px; z-index: 6; }
 .el:focus-visible { outline: 3px solid #2563eb; outline-offset: 1px; }
 .el-text .el-inner { display: flex; flex-direction: column; overflow-wrap: anywhere; line-height: 1.25; }
 .text-line { white-space: pre-wrap; }
 .text-line.bullet { padding-left: 1em; text-indent: -1em; }
 .preview-table { width: 100%; height: 100%; border-collapse: collapse; table-layout: fixed; }
 .preview-table th, .preview-table td { border: 1px solid #cbd5e1; padding: 2px 6px; overflow: hidden; word-break: break-word; vertical-align: middle; }
+.part { cursor: pointer; }
+.preview-table th.part:hover, .preview-table td.part:hover { box-shadow: inset 0 0 0 2px #2563eb; }
+.preview-table th.part-selected, .preview-table td.part-selected { box-shadow: inset 0 0 0 3px #f97316 !important; }
 .chart-bars { display: flex; align-items: flex-end; gap: 8px; width: 100%; height: 100%; padding: 8px 10px; }
 .bar-col { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 2px; font-size: 11px; line-height: 1.1; }
 .bar { flex: 0 0 auto; width: 70%; max-width: 46px; min-height: 3px; border-radius: 3px 3px 0 0; }
-.bar-val { flex: 0 0 auto; }
-.bar-cat { flex: 0 0 auto; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chart-line { width: 100%; height: 100%; display: flex; flex-direction: column; padding: 6px 8px; }
-.line-svg { flex: 1 1 auto; width: 100%; min-height: 0; }
-.chart-labels { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: #64748b; padding: 2px 2px 0; overflow: hidden; }
-.chart-pie { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; padding: 8px; }
-.pie { height: 86%; aspect-ratio: 1 / 1; border-radius: 50%; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18); }
+.bar-val { flex: 0 0 auto; padding: 1px 3px; border-radius: 3px; }
+.bar-cat { flex: 0 0 auto; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 3px; border-radius: 3px; }
+.bar.part:hover { filter: brightness(1.08); outline: 2px solid rgba(37, 99, 235, 0.85); outline-offset: 1px; }
+.bar.part-selected { outline: 3px solid #f97316; outline-offset: 1px; }
+.bar-val.part:hover, .bar-cat.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); }
+.bar-val.part-selected, .bar-cat.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c !important; }
+.chart-line { width: 100%; height: 100%; display: flex; flex-direction: column; padding: 8px 12px 6px; }
+.line-plot { position: relative; flex: 1 1 auto; min-height: 0; margin: 0 4px; }
+.line-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; }
+.line-point { position: absolute; width: 0; height: 0; }
+.line-hit { position: absolute; left: -13px; top: -13px; width: 26px; height: 26px; border-radius: 50%; }
+.line-dot { position: absolute; left: -5.5px; top: -5.5px; width: 11px; height: 11px; border-radius: 50%; box-shadow: 0 0 0 2px #ffffff; pointer-events: none; }
+.line-val { position: absolute; left: 0; bottom: 9px; transform: translateX(-50%); font-size: 11px; line-height: 1.1; white-space: nowrap; padding: 1px 3px; border-radius: 3px; cursor: pointer; }
+.line-point.part:hover .line-dot { box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px rgba(37, 99, 235, 0.85); }
+.line-point.part:hover .line-val { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); }
+.line-point.part-selected .line-dot { background: #f97316 !important; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #f97316; }
+.line-point.part-selected .line-val { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c !important; font-weight: 700; }
+.chart-labels { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: #64748b; padding: 4px 2px 0; overflow: hidden; }
+.chart-labels span { padding: 1px 4px; border-radius: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chart-labels span.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); color: #1d4ed8; }
+.chart-labels span.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c; }
+.chart-pie { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 10px; }
+.pie-svg { height: 88%; aspect-ratio: 1 / 1; flex: 0 0 auto; max-width: 58%; overflow: visible; filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.16)); }
+.chart-pie.no-legend .pie-svg { max-width: 100%; }
+.pie-svg path.part:hover { stroke: #2563eb; stroke-opacity: 0.95; stroke-width: 2.4px; }
+.pie-svg path.part-selected { stroke: #f97316; stroke-opacity: 1; stroke-width: 3.6px; }
+.pie-svg circle.part-selected { stroke: #f97316; stroke-width: 3.6px; }
+.pie-legend { display: flex; flex-direction: column; gap: 4px; max-width: 42%; overflow: hidden; font-size: 12px; line-height: 1.2; }
+.legend-item { display: flex; align-items: center; gap: 6px; padding: 1px 4px; border-radius: 4px; white-space: nowrap; overflow: hidden; }
+.legend-item.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); }
+.legend-item.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; }
+.legend-swatch { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; }
+.legend-text { overflow: hidden; text-overflow: ellipsis; }
 .el-image img { width: 100%; height: 100%; object-fit: fill; display: block; pointer-events: none; }
 .el-badge {
   position: absolute; top: -9px; right: -9px; min-width: 18px; height: 18px; padding: 0 5px;
@@ -110,6 +145,8 @@ button { font-family: inherit; }
 .sel-id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; font-weight: 700; color: #0f172a; word-break: break-all; }
 .sel-meta { font-size: 12px; color: #64748b; margin-top: 3px; }
 .sel-text { margin-top: 6px; font-size: 12px; color: #334155; line-height: 1.5; word-break: break-word; }
+.sel-part { margin-top: 6px; font-size: 12px; font-weight: 600; color: #c2410c; line-height: 1.5; word-break: break-word; }
+.part-back { margin-top: 5px; padding: 0; font-size: 12px; }
 .sel-box { margin-top: 5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: #94a3b8; }
 .hint { font-size: 12px; color: #64748b; line-height: 1.6; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 10px; padding: 10px 12px; }
 .hidden { display: none !important; }
@@ -147,8 +184,14 @@ textarea { resize: vertical; min-height: 92px; line-height: 1.5; }
 .anno-actions { margin-top: 8px; display: flex; justify-content: flex-end; }
 @media (max-width: 1580px) {
   .layout { flex-direction: column; align-items: stretch; }
-  .slides-pane { align-items: flex-start; }
+  .slides-pane { align-items: center; }
   .sidebar { width: 100%; flex: 0 0 auto; position: static; max-height: none; }
+}
+@media (max-width: 700px) {
+  .topbar { padding: 10px 12px; gap: 8px; }
+  .layout { padding: 14px 12px 50px; }
+  .slide-head { flex-wrap: wrap; }
+  .slide-notes { max-width: 100%; order: 3; flex-basis: 100%; }
 }
 `
 
@@ -190,7 +233,7 @@ export function generateReviewHtml(spec, annotationsDoc, { assetBase = "../" } =
     <section class="panel">
       <h2>元素批注</h2>
       <div id="selection-info" class="selection-info"></div>
-      <div id="selection-hint" class="hint">点击左侧幻灯片中的任意元素，或点击幻灯片标题旁的「整页批注」。选中后填写修改说明即可加入批注队列。</div>
+      <div id="selection-hint" class="hint">点击左侧幻灯片中的任意元素；图表里的柱子、数值、类别、饼图扇区/图例，以及表格单元格也可以单独点击选中。选中后填写修改说明即可加入批注队列。</div>
       <form id="annotation-form" class="annotation-form hidden" autocomplete="off">
         <div id="form-title" class="form-title"></div>
         <div class="field-row">

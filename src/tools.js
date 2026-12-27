@@ -113,7 +113,7 @@ export function createDeckTools({ baseDir }) {
   const applyTool = {
     name: "apply",
     description:
-      `Apply a BATCH of edits to deck.json in ONE call. Ops are validated and applied atomically; if any op is invalid nothing is written and the error identifies ops[i]. On success out/deck.pptx (editable native shapes, each named by its element id) and out/review.html are rebuilt automatically. Use dryRun=true to validate without writing. Coordinates are inches on a 16:9 slide (13.333 x 7.5, origin top-left). Any color is "RRGGBB" hex or a theme token (bg, fg, muted, accent, accent2, accent3, card, border; run ppt_inspect to see values). Element ids must be unique across the whole deck.
+      `Apply a BATCH of edits to deck.json in ONE call. Ops are validated and applied atomically; if any op is invalid nothing is written and the error identifies ops[i]. On success out/deck.pptx (editable native shapes, each named by its element id) and out/review.html are rebuilt automatically. Use dryRun=true to validate without writing. Coordinates are inches on a 16:9 slide (13.333 x 7.5, origin top-left). Any color is "RRGGBB" hex or a theme token (bg, fg, muted, accent, accent2, accent3, card, border; run ppt_inspect to see values). Element ids must be unique across the deck. Layer order = array order in elements: put background rects before the text/shapes that should appear on top.",
 
 Element fields (all need id, type, x, y, w, h; optional role):
 - text: text (string OR array of strings = separate paragraphs), fontSize? (default 16, 6-144), bold?, italic?, underline?, color? (default "fg"), align? "left"|"center"|"right", valign? "top"|"middle"|"bottom", bullet? (true = each array item prefixed with a bullet), margin?, fontFace?
@@ -128,6 +128,8 @@ Ops:
 - set_geometry { id, x?, y?, w?, h? }  (inches)
 - set_style { id | ids: [...] | selector: { slide?, type?, role? }, set: {...} }  (selector updates EVERY matching element at once, e.g. all role="kpi"; allowed set keys by type: text=fontSize,bold,italic,underline,color,align,valign,bullet,margin,fontFace; rect=fill,line,lineWidth,transparency; table=fontSize,color,fill,headerFill,headerColor; chart=chartType,seriesName,showLegend,showValue,chartColors; image=alt)
 - set_data { id, rows?|colW?|rowH? (table); labels?|values?|seriesName? (chart) }
+- set_chart_point { id (chart), index (0-based), value?, label? }  (change ONE data point's value and/or category label; use this for annotations whose part is "value:<index>" or "label:<index>", e.g. part "value:1" -> index 1)
+- set_table_cell { id (table), row, col, text }  (change ONE cell, 0-based; header row is 0; use for annotations whose part is "cell:<row>,<col>")
 - set_notes { slide, notes }  |  set_theme { set: { token: "RRGGBB" | font: "Font Name" } }  (changes every reference to that token)
 - add_slide { slide: { id, elements?, notes?, background? }, index? }  |  remove_slide { slide }  |  move_slide { slide, index }  (index is 0-based final position)
 Returns applied count, changed ids, output paths and remainingOpenAnnotations. Put every edit you can into ONE call (e.g. resolve all open annotated change requests together).`,
@@ -259,11 +261,12 @@ Returns applied count, changed ids, output paths and remainingOpenAnnotations. P
     name: "annotations",
     description:
       `Manage the review queue in annotations.json (the browser review page writes to the same file). Required field: action. Actions:
-- "list": return annotations; status defaults to "open" (also "resolved" or "all"). Each annotation has id (e.g. "a-0001"), slide, target (element id, or null for a page-level note), kind, author, instruction, status, createdAt, replies and optional resolution.
-- "add": create an annotation. Requires instruction (non-empty) and either target=<element id> (slide is optional and must match the element's slide) or slide=<slide id> with target omitted for a page-level note. kind: "change_request" (default), "question" (ask the developer to confirm something) or "note". author defaults to "model". Returns the new id.
+- "list": return annotations; status defaults to "open" (also "resolved" or "all"). Each annotation has id (e.g. "a-0001"), slide, target (element id, or null for a page-level note), part (null, or a sub-target of target; see below), kind, author, instruction, status, createdAt, replies and optional resolution.
+- "add": create an annotation. Requires instruction (non-empty) and either target=<element id> (slide is optional and must match the element's slide) or slide=<slide id> with target omitted for a page-level note. kind: "change_request" (default), "question" (ask the developer to confirm something) or "note". author defaults to "model". Optional part narrows the target to one chart data point or table cell: part="value:<index>" or "label:<index>" for charts (0-based index into labels/values), part="cell:<row>,<col>" for tables (0-based, header row is 0). part requires target. Returns the new id.
 - "reply": append text to an existing annotation (id + text; author optional).
 - "resolve": mark an annotation resolved (id; optional resolution note). Apply the requested edit with ppt_apply BEFORE resolving a change_request; only resolve what you actually handled. Leave unclear ones open and reply with what you need.
 - "delete": remove an annotation by id.
+How to apply annotations that carry a part: chart part "value:<i>" or "label:<i>" -> ppt_apply { op: "set_chart_point", id: target, index: i, value?/label? }; chart part "label:<i>" -> set_chart_point with label (value optional); table part "cell:<r>,<c>" -> { op: "set_table_cell", id: target, row: r, col: c, text }. Annotations without part are element-level as described in ppt_apply.
 Developer change requests from the review page appear as open change_requests. Typical loop: list (open) → put all edits in one ppt_apply batch → resolve each handled id (one call per id).`,
     input: {
       type: "object",
@@ -273,6 +276,7 @@ Developer change requests from the review page appear as open change_requests. T
         status: { type: "string", enum: ["open", "resolved", "all"], description: 'Filter for action="list" (default "open").' },
         id: { type: "string", description: "Annotation id for reply / resolve / delete." },
         target: { type: "string", description: 'Element id for action="add". Omit when adding a slide-level note with slide.' },
+        part: { type: "string", description: 'Optional sub-target for action="add" (requires target): "value:<index>" or "label:<index>" for chart data points / category labels (0-based), or "cell:<row>,<col>" for table cells (0-based, header row is 0).' },
         slide: { type: "string", description: 'Slide id for action="add". Optional when target is given (validated against the element); required when target is omitted.' },
         kind: { type: "string", enum: ["change_request", "question", "note"], description: 'Annotation kind for action="add" (default "change_request").' },
         author: { type: "string", description: 'Author name for add/reply (default "model").' },
@@ -304,6 +308,7 @@ Developer change requests from the review page appear as open change_requests. T
         const target = typeof input.target === "string" && input.target.trim() ? input.target.trim() : null
         const { doc: nextDoc, annotation } = addAnnotation(doc, spec, {
           target,
+          part: typeof input.part === "string" && input.part.trim() ? input.part.trim() : null,
           slide: typeof input.slide === "string" && input.slide.trim() ? input.slide.trim() : null,
           kind: input.kind ?? "change_request",
           author: input.author ?? "model",

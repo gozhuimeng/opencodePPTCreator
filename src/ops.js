@@ -53,6 +53,10 @@ function applyOne(spec, op) {
       return opSetStyle(spec, op)
     case "set_data":
       return opSetData(spec, op)
+    case "set_chart_point":
+      return opSetChartPoint(spec, op)
+    case "set_table_cell":
+      return opSetTableCell(spec, op)
     case "set_notes":
       return opSetNotes(spec, op)
     case "set_theme":
@@ -65,7 +69,7 @@ function applyOne(spec, op) {
       return opMoveSlide(spec, op)
     default:
       throw new Error(
-        `unknown op; supported: add, remove, set_text, set_geometry, set_style, set_data, set_notes, set_theme, add_slide, remove_slide, move_slide`,
+        `unknown op; supported: add, remove, set_text, set_geometry, set_style, set_data, set_chart_point, set_table_cell, set_notes, set_theme, add_slide, remove_slide, move_slide`,
       )
   }
 }
@@ -206,6 +210,40 @@ function opSetData(spec, op) {
     return [element.id]
   }
   throw new Error(`set_data supports table or chart elements, got ${element.type}`)
+}
+
+function opSetChartPoint(spec, op) {
+  const { element } = findElement(spec, op.id)
+  if (element.type !== "chart") throw new Error(`element ${JSON.stringify(op.id)} is ${element.type}, not chart`)
+  if (!Number.isInteger(op.index) || op.index < 0 || op.index >= element.labels.length) {
+    throw new Error(`index must be an integer between 0 and ${element.labels.length - 1}`)
+  }
+  const hasValue = Object.prototype.hasOwnProperty.call(op, "value")
+  const hasLabel = Object.prototype.hasOwnProperty.call(op, "label")
+  if (!hasValue && !hasLabel) throw new Error("set_chart_point needs at least one of value or label")
+  if (hasValue) {
+    if (!isFiniteNumber(op.value)) throw new Error("value must be a finite number")
+    element.values[op.index] = op.value
+  }
+  if (hasLabel) {
+    const labelOk = (typeof op.label === "string" && op.label.length > 0) || isFiniteNumber(op.label)
+    if (!labelOk) throw new Error("label must be a non-empty string or a finite number")
+    element.labels[op.index] = op.label
+  }
+  return [element.id]
+}
+
+function opSetTableCell(spec, op) {
+  const { element } = findElement(spec, op.id)
+  if (element.type !== "table") throw new Error(`element ${JSON.stringify(op.id)} is ${element.type}, not table`)
+  const rows = element.rows.length
+  const cols = element.rows[0].length
+  if (!Number.isInteger(op.row) || op.row < 0 || op.row >= rows) throw new Error(`row must be an integer between 0 and ${rows - 1}`)
+  if (!Number.isInteger(op.col) || op.col < 0 || op.col >= cols) throw new Error(`col must be an integer between 0 and ${cols - 1}`)
+  if (!Object.prototype.hasOwnProperty.call(op, "text")) throw new Error("set_table_cell needs text")
+  if (!(typeof op.text === "string" || isFiniteNumber(op.text))) throw new Error("text must be a string or a finite number")
+  element.rows[op.row][op.col] = op.text
+  return [element.id]
 }
 
 function opSetNotes(spec, op) {

@@ -75,6 +75,7 @@ export async function createReviewServer({ baseDir, deck = DEFAULT_DECK, host = 
         const { doc: nextDoc, annotation } = addAnnotation(doc, spec, {
           target: typeof body.target === "string" && body.target.trim() ? body.target.trim() : null,
           slide: typeof body.slide === "string" && body.slide.trim() ? body.slide.trim() : null,
+          part: typeof body.part === "string" && body.part.trim() ? body.part.trim() : null,
           kind: body.kind ?? "change_request",
           author: typeof body.author === "string" && body.author.trim() ? body.author.trim() : "dev",
           instruction: typeof body.instruction === "string" ? body.instruction : "",

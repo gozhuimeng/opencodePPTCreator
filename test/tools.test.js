@@ -38,7 +38,13 @@ test("tools expose the expected names, descriptions and strict object schemas", 
   assert.match(byName.apply.description, /elements\?/)
   assert.match(byName.snapshot.description, /read tool/)
   assert.match(byName.snapshot.description, /not a pixel-identical/)
+  assert.match(byName.apply.description, /set_chart_point/)
+  assert.match(byName.apply.description, /set_table_cell/)
+  assert.match(byName.apply.description, /Layer order = array order/)
   assert.match(byName.annotations.description, /change_request/)
+  assert.match(byName.annotations.description, /part/)
+  assert.match(byName.annotations.description, /value:<index>/)
+  assert.match(byName.annotations.description, /cell:<row>,<col>/)
   assert.match(byName.annotations.description, /resolve/)
   assert.match(byName.render.description, /ppt_apply already rebuilds/)
 })
@@ -215,4 +221,62 @@ test("annotations.json survives a missing file and store creates defaults on loa
   await fs.rm(paths.annotationsPath)
   assert.equal((await call(tools, "annotations", { action: "list" })).count, 0)
   assert.equal(await exists(path.join(baseDir, "decks", "main")), true)
+})
+
+test("part annotations: add with part, list, apply with focused ops, resolve", async () => {
+  const baseDir = await makeTempDir()
+  const tools = makeTools(baseDir)
+  await call(tools, "init", {})
+  await call(tools, "apply", { ops: sampleSlideOps() })
+
+  const a1 = await call(tools, "annotations", { action: "add", author: "dev", target: "s02.chart", part: "value:1", instruction: "第二个数值 20 改为 25" })
+  assert.equal(a1.annotation.part, "value:1")
+  assert.equal(a1.annotation.target, "s02.chart")
+  const a2 = await call(tools, "annotations", { action: "add", author: "dev", target: "s02.chart", part: "label:2", instruction: "Q3 改成“回款”" })
+  assert.equal(a2.annotation.part, "label:2")
+  const a3 = await call(tools, "annotations", { action: "add", author: "dev", target: "s02.table", part: "cell:2,1", instruction: "流程嵌入改为“流程自动化”" })
+  assert.equal(a3.annotation.part, "cell:2,1")
+
+  await assert.rejects(
+    () => call(tools, "annotations", { action: "add", target: "s02.chart", part: "value:9", instruction: "x" }),
+    /out of range for chart/,
+  )
+  await assert.rejects(
+    () => call(tools, "annotations", { action: "add", target: "s02.kpi1", part: "value:0", instruction: "x" }),
+    /only supported for chart and table/,
+  )
+
+  const open = await call(tools, "annotations", { action: "list" })
+  assert.equal(open.count, 3)
+  assert.deepEqual(open.annotations.map((a) => a.part), ["value:1", "label:2", "cell:2,1"])
+  assert.ok((await fs.readFile(getDeckPaths(baseDir, "main").reviewPath, "utf8")).includes('"part":"value:1"'))
+
+  const inspected = await call(tools, "inspect", { element: "s02.chart" })
+  assert.deepEqual(inspected.element.values, [12, 20, 31, 44])
+  assert.equal(inspected.openAnnotations, 2)
+
+  const edited = await call(tools, "apply", {
+    ops: [
+      { op: "set_chart_point", id: "s02.chart", index: 1, value: 25 },
+      { op: "set_chart_point", id: "s02.chart", index: 2, label: "回款" },
+      { op: "set_table_cell", id: "s02.table", row: 2, col: 1, text: "流程自动化" },
+    ],
+  })
+  assert.equal(edited.applied, 3)
+  assert.deepEqual(edited.changed, ["s02.chart", "s02.table"])
+  assert.equal(edited.remainingOpenAnnotations, 3)
+
+  const after = await call(tools, "inspect", { element: "s02.chart" })
+  assert.deepEqual(after.element.values, [12, 25, 31, 44])
+  assert.deepEqual(after.element.labels, ["Q1", "Q2", "回款", "Q4"])
+  const table = await call(tools, "inspect", { element: "s02.table" })
+  assert.equal(table.element.rows[2][1], "流程自动化")
+
+  for (const id of ["a-0001", "a-0002", "a-0003"]) {
+    await call(tools, "annotations", { action: "resolve", id, resolution: "done" })
+  }
+  assert.equal((await call(tools, "annotations", { action: "list" })).count, 0)
+  // resolved annotations keep their part history
+  const all = await call(tools, "annotations", { action: "list", status: "all" })
+  assert.deepEqual(all.annotations.map((a) => a.part), ["value:1", "label:2", "cell:2,1"])
 })

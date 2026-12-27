@@ -2,6 +2,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
 (function () {
   "use strict";
   var SLIDE_W = 13.333, SLIDE_H = 7.5, PX_PER_IN = 84, PT_TO_PX = PX_PER_IN / 72;
+  var BASE_CANVAS_W = 1120, MIN_SCALE = 0.35;
   var KIND_LABELS = { change_request: "修改请求", question: "提问", note: "备注" };
   var data = window.__PPT_DECK_REVIEW__ || { spec: { slides: [], theme: {} }, annotations: { annotations: [] }, assetBase: "../" };
   var state = {
@@ -10,9 +11,12 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     assetBase: data.assetBase || "../",
     served: false,
     selected: null,
+    selectedPart: null,
     selectedSlide: null,
+    hoverId: null,
     filter: "open",
     nodes: {},
+    partNodes: {},
     localSeq: 0
   };
 
@@ -49,6 +53,10 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     }
     return null;
   }
+  function findElement(id) {
+    var loc = locateElement(id);
+    return loc ? loc.element : null;
+  }
   function openCounts() {
     var counts = {};
     state.annotations.forEach(function (a) {
@@ -61,12 +69,91 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     if (!element.path) return "";
     return state.assetBase + element.path.split("/").map(encodeURIComponent).join("/");
   }
+  function closestWithClass(node, cls) {
+    while (node && node.nodeType === 1) {
+      if (node.classList && node.classList.contains(cls)) return node;
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  function describePart(element, part) {
+    if (!part) return "";
+    var m = /^(value|label):(\d+)$/.exec(part);
+    if (m) {
+      var idx = Number(m[2]);
+      if (!element || element.type !== "chart") {
+        return (m[1] === "value" ? "数据点 #" : "类别 #") + (idx + 1);
+      }
+      var label = element.labels && element.labels[idx] !== undefined ? String(element.labels[idx]) : "";
+      var value = element.values && element.values[idx] !== undefined ? String(element.values[idx]) : "";
+      if (m[1] === "value") return "数据点 #" + (idx + 1) + (label ? " " + label : "") + (value !== "" ? " · 当前值 " + value : "");
+      return "类别 #" + (idx + 1) + (label ? " · " + label : "");
+    }
+    m = /^cell:(\d+),(\d+)$/.exec(part);
+    if (m) {
+      var r = Number(m[1]), c = Number(m[2]);
+      var cell = element && element.type === "table" && element.rows && element.rows[r] ? element.rows[r][c] : undefined;
+      return "单元格 R" + (r + 1) + "C" + (c + 1) + (cell !== undefined ? " · " + String(cell) : "");
+    }
+    return part;
+  }
+  function partExists(element, part) {
+    if (!element || !part) return false;
+    var m = /^(value|label):(\d+)$/.exec(part);
+    if (m) return element.type === "chart" && Number(m[2]) >= 0 && Number(m[2]) < element.labels.length;
+    m = /^cell:(\d+),(\d+)$/.exec(part);
+    if (m) return element.type === "table" && !!element.rows[Number(m[1])] && Number(m[2]) >= 0 && Number(m[2]) < element.rows[0].length;
+    return false;
+  }
+  function markPart(node, element, part) {
+    node.setAttribute("data-part", part);
+    if (node.classList) node.classList.add("part");
+    node.setAttribute("title", "点击单独批注：" + describePart(element, part));
+    var key = element.id + "|" + part;
+    if (!state.partNodes[key]) state.partNodes[key] = [];
+    state.partNodes[key].push(node);
+    return node;
+  }
 
   function applyBox(node, element) {
     node.style.left = (element.x / SLIDE_W * 100) + "%";
     node.style.top = (element.y / SLIDE_H * 100) + "%";
     node.style.width = (element.w / SLIDE_W * 100) + "%";
     node.style.height = (element.h / SLIDE_H * 100) + "%";
+  }
+  function setOverlayBox(box, element) {
+    box.style.left = (element.x / SLIDE_W * 100) + "%";
+    box.style.top = (element.y / SLIDE_H * 100) + "%";
+    box.style.width = (element.w / SLIDE_W * 100) + "%";
+    box.style.height = (element.h / SLIDE_H * 100) + "%";
+    box.style.display = "block";
+  }
+  function hideOverlayBoxes(selector) {
+    var list = document.querySelectorAll(selector);
+    for (var i = 0; i < list.length; i++) list[i].style.display = "none";
+  }
+  function updateHoverOverlay() {
+    hideOverlayBoxes(".hl-hover");
+    if (!state.hoverId || state.hoverId === state.selected) return;
+    var node = state.nodes[state.hoverId];
+    if (!node) return;
+    var loc = locateElement(state.hoverId);
+    var canvas = closestWithClass(node, "slide-canvas");
+    if (!loc || !canvas) return;
+    var box = canvas.querySelector(".hl-hover");
+    if (box) setOverlayBox(box, loc.element);
+  }
+  function updateSelectedOverlay() {
+    hideOverlayBoxes(".hl-selected");
+    if (!state.selected) return;
+    var node = state.nodes[state.selected];
+    if (!node) return;
+    var loc = locateElement(state.selected);
+    var canvas = closestWithClass(node, "slide-canvas");
+    if (!loc || !canvas) return;
+    var box = canvas.querySelector(".hl-selected");
+    if (box) setOverlayBox(box, loc.element);
   }
 
   function renderText(node, element, theme) {
@@ -111,7 +198,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     table.appendChild(colgroup);
     element.rows.forEach(function (row, ri) {
       var tr = document.createElement("tr");
-      row.forEach(function (cell) {
+      row.forEach(function (cell, ci) {
         var td = el(ri === 0 ? "th" : "td", "", cell);
         td.style.borderColor = border;
         if (ri === 0) {
@@ -123,6 +210,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
           td.style.background = bodyFill;
           td.style.color = bodyColor;
         }
+        markPart(td, element, "cell:" + ri + "," + ci);
         tr.appendChild(td);
       });
       table.appendChild(tr);
@@ -137,54 +225,118 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     var labels = (element.labels || []).map(String);
     var textColor = resolveColor("fg", theme);
     var mutedColor = resolveColor("muted", theme);
+    var svgNS = "http://www.w3.org/2000/svg";
 
     if (element.chartType === "pie") {
-      var wrap = el("div", "chart-pie");
-      var total = values.reduce(function (a, b) { return a + b; }, 0) || 1;
-      var acc = 0;
-      var stops = values.map(function (v, i) {
-        var start = acc / total * 100;
-        acc += v;
-        var end = acc / total * 100;
-        return palette[i % palette.length] + " " + start.toFixed(2) + "% " + end.toFixed(2) + "%";
-      });
-      var pie = el("div", "pie");
-      pie.style.background = "conic-gradient(" + stops.join(", ") + ")";
-      wrap.appendChild(pie);
+      var total = values.reduce(function (a, b) { return a + Math.max(0, b); }, 0) || 1;
+      var showLegend = element.showLegend !== false;
+      var wrap = el("div", "chart-pie" + (showLegend ? "" : " no-legend"));
+      var svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("viewBox", "0 0 100 100");
+      svg.setAttribute("class", "pie-svg");
+      if (values.length === 1) {
+        var circle = document.createElementNS(svgNS, "circle");
+        circle.setAttribute("cx", "50");
+        circle.setAttribute("cy", "50");
+        circle.setAttribute("r", "46");
+        circle.setAttribute("fill", palette[0]);
+        circle.setAttribute("stroke", "none");
+        circle.setAttribute("vector-effect", "non-scaling-stroke");
+        markPart(circle, element, "value:0");
+        svg.appendChild(circle);
+      } else {
+        var angle = -Math.PI / 2;
+        values.forEach(function (value, i) {
+          var slice = (Math.max(0, value) / total) * Math.PI * 2;
+          if (slice <= 0) return;
+          var a0 = angle, a1 = angle + slice;
+          var x0 = 50 + 46 * Math.cos(a0), y0 = 50 + 46 * Math.sin(a0);
+          var x1 = 50 + 46 * Math.cos(a1), y1 = 50 + 46 * Math.sin(a1);
+          var large = slice > Math.PI ? 1 : 0;
+          var path = document.createElementNS(svgNS, "path");
+          path.setAttribute("d", "M 50 50 L " + x0.toFixed(2) + " " + y0.toFixed(2) + " A 46 46 0 " + large + " 1 " + x1.toFixed(2) + " " + y1.toFixed(2) + " Z");
+          path.setAttribute("fill", palette[i % palette.length]);
+          path.setAttribute("stroke", "#FFFFFF");
+          path.setAttribute("stroke-opacity", "0.55");
+          path.setAttribute("stroke-width", "0.8");
+          path.setAttribute("vector-effect", "non-scaling-stroke");
+          markPart(path, element, "value:" + i);
+          svg.appendChild(path);
+          angle = a1;
+        });
+      }
+      wrap.appendChild(svg);
+      if (showLegend) {
+        var legend = el("div", "pie-legend");
+        legend.style.color = textColor;
+        labels.forEach(function (label, i) {
+          var item = el("div", "legend-item");
+          var sw = el("span", "legend-swatch");
+          sw.style.background = palette[i % palette.length];
+          item.appendChild(sw);
+          item.appendChild(el("span", "legend-text", label));
+          markPart(item, element, "label:" + i);
+          legend.appendChild(item);
+        });
+        wrap.appendChild(legend);
+      }
       node.appendChild(wrap);
       return;
     }
 
     if (element.chartType === "line") {
       var lineWrap = el("div", "chart-line");
-      var svgNS = "http://www.w3.org/2000/svg";
-      var svg = document.createElementNS(svgNS, "svg");
-      svg.setAttribute("viewBox", "0 0 100 60");
-      svg.setAttribute("preserveAspectRatio", "none");
-      svg.classList.add("line-svg");
+      var plot = el("div", "line-plot");
+      var lineSvg = document.createElementNS(svgNS, "svg");
+      lineSvg.setAttribute("viewBox", "0 0 100 60");
+      lineSvg.setAttribute("preserveAspectRatio", "none");
+      lineSvg.setAttribute("class", "line-svg");
       var max = Math.max.apply(null, values.concat([1]));
       var min = Math.min.apply(null, values.concat([0]));
       var span = (max - min) || 1;
-      var pts = values.map(function (v, i) {
-        var x = values.length <= 1 ? 50 : (i / (values.length - 1)) * 100;
-        var y = 55 - ((v - min) / span) * 45;
-        return x.toFixed(2) + "," + y.toFixed(2);
-      }).join(" ");
+      var coords = values.map(function (v, i) {
+        var px = values.length <= 1 ? 50 : (i / (values.length - 1)) * 100;
+        var py = 52 - ((v - min) / span) * 38;
+        return { x: px, y: py, value: v };
+      });
+      var pts = coords.map(function (p) { return p.x.toFixed(2) + "," + p.y.toFixed(2); }).join(" ");
+      var area = document.createElementNS(svgNS, "polygon");
+      area.setAttribute("points", "0,60 " + pts + " 100,60");
+      area.setAttribute("fill", palette[0]);
+      area.setAttribute("fill-opacity", "0.12");
+      lineSvg.appendChild(area);
       var poly = document.createElementNS(svgNS, "polyline");
       poly.setAttribute("points", pts);
       poly.setAttribute("fill", "none");
       poly.setAttribute("stroke", palette[0]);
       poly.setAttribute("stroke-width", "2");
       poly.setAttribute("vector-effect", "non-scaling-stroke");
-      svg.appendChild(poly);
-      var area = document.createElementNS(svgNS, "polygon");
-      area.setAttribute("points", "0,60 " + pts + " 100,60");
-      area.setAttribute("fill", palette[0]);
-      area.setAttribute("fill-opacity", "0.12");
-      svg.insertBefore(area, poly);
-      lineWrap.appendChild(svg);
+      lineSvg.appendChild(poly);
+      plot.appendChild(lineSvg);
+      // Points and value labels are HTML (not SVG) so the non-uniform SVG stretch never distorts markers/text.
+      coords.forEach(function (p, i) {
+        var point = el("div", "line-point");
+        point.style.left = p.x.toFixed(2) + "%";
+        point.style.top = ((p.y / 60) * 100).toFixed(2) + "%";
+        var hit = el("span", "line-hit");
+        var dot = el("span", "line-dot");
+        dot.style.background = palette[0];
+        var valueSpan = el("span", "line-val", p.value);
+        valueSpan.style.color = mutedColor;
+        point.appendChild(hit);
+        point.appendChild(dot);
+        point.appendChild(valueSpan);
+        markPart(point, element, "value:" + i);
+        plot.appendChild(point);
+      });
+      lineWrap.appendChild(plot);
       var lineLabels = el("div", "chart-labels");
-      labels.forEach(function (label) { lineLabels.appendChild(el("span", "", label)); });
+      lineLabels.style.color = mutedColor;
+      labels.forEach(function (label, i) {
+        var span = el("span", "", label);
+        markPart(span, element, "label:" + i);
+        lineLabels.appendChild(span);
+      });
       lineWrap.appendChild(lineLabels);
       node.appendChild(lineWrap);
       return;
@@ -196,13 +348,16 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       var col = el("div", "bar-col");
       var val = el("div", "bar-val", value);
       val.style.color = mutedColor;
+      markPart(val, element, "value:" + i);
       var bar = el("div", "bar");
       var h = Math.max(4, (value / maxV) * 100);
-      bar.style.height = "calc(" + h.toFixed(1) + "% - 30px)";
+      bar.style.height = "calc(" + h.toFixed(1) + "% - 36px)";
       bar.style.background = palette[0];
+      markPart(bar, element, "value:" + i);
       var cat = el("div", "bar-cat", labels[i] === undefined ? "" : labels[i]);
       cat.style.color = textColor;
       cat.style.opacity = "0.75";
+      markPart(cat, element, "label:" + i);
       col.appendChild(val);
       col.appendChild(bar);
       col.appendChild(cat);
@@ -211,10 +366,19 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     node.appendChild(bars);
   }
 
+  function renderImage(node, element) {
+    var img = document.createElement("img");
+    img.src = assetUrl(element);
+    img.alt = element.alt || element.id;
+    img.draggable = false;
+    node.appendChild(img);
+  }
+
   function renderElement(element, theme) {
     var node = el("div", "el el-" + element.type);
     node.setAttribute("data-id", element.id);
     node.setAttribute("data-type", element.type);
+    node.setAttribute("title", element.id);
     node.tabIndex = 0;
     applyBox(node, element);
     var inner = el("div", "el-inner");
@@ -231,13 +395,21 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     } else if (element.type === "chart") {
       renderChart(inner, element, theme);
     } else if (element.type === "image") {
-      var img = document.createElement("img");
-      img.src = assetUrl(element);
-      img.alt = element.alt || element.id;
-      img.draggable = false;
-      inner.appendChild(img);
+      renderImage(inner, element);
     }
 
+    // Clicks on chart/table sub-parts select the part; other clicks fall through to the element.
+    inner.addEventListener("click", function (event) {
+      var target = event.target;
+      while (target && target !== inner) {
+        if (target.getAttribute && target.getAttribute("data-part")) {
+          event.stopPropagation();
+          selectPart(element.id, target.getAttribute("data-part"));
+          return;
+        }
+        target = target.parentNode;
+      }
+    });
     node.addEventListener("click", function (event) {
       event.stopPropagation();
       selectElement(element.id);
@@ -251,10 +423,21 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     return node;
   }
 
+  function onCanvasMouseOver(event) {
+    var node = closestWithClass(event.target, "el");
+    var id = node ? node.getAttribute("data-id") : null;
+    if (id !== state.hoverId) {
+      state.hoverId = id;
+      updateHoverOverlay();
+    }
+  }
+
   function renderSlides() {
     var host = $("#slides");
     host.textContent = "";
     state.nodes = {};
+    state.partNodes = {};
+    state.hoverId = null;
     var theme = state.spec.theme || {};
     (state.spec.slides || []).forEach(function (slide, index) {
       var block = el("section", "slide-block");
@@ -273,15 +456,32 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       head.appendChild(noteBtn);
       block.appendChild(head);
 
+      var viewport = el("div", "slide-viewport");
       var canvas = el("div", "slide-canvas");
       canvas.style.background = resolveColor(slide.background || "bg", theme);
       canvas.addEventListener("click", function () { clearSelection(); });
+      canvas.addEventListener("mouseover", onCanvasMouseOver);
+      canvas.addEventListener("mouseleave", function () {
+        if (state.hoverId !== null) {
+          state.hoverId = null;
+          updateHoverOverlay();
+        }
+      });
       slide.elements.forEach(function (element) {
         var node = renderElement(element, theme);
         state.nodes[element.id] = node;
         canvas.appendChild(node);
       });
-      block.appendChild(canvas);
+
+      // Highlight boxes live in a non-interactive overlay above every element. Element z-index is never changed,
+      // so hovering/selecting a background shape can never paint over or block a text box in front of it.
+      var overlay = el("div", "slide-overlay");
+      overlay.appendChild(el("div", "hl hl-hover"));
+      overlay.appendChild(el("div", "hl hl-selected"));
+      canvas.appendChild(overlay);
+
+      viewport.appendChild(canvas);
+      block.appendChild(viewport);
       host.appendChild(block);
     });
     applySelectionClasses();
@@ -290,9 +490,14 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
 
   function applySelectionClasses() {
     Object.keys(state.nodes).forEach(function (id) {
-      if (state.selected === id) state.nodes[id].classList.add("selected");
-      else state.nodes[id].classList.remove("selected");
+      state.nodes[id].classList.toggle("selected", state.selected === id);
     });
+    Object.keys(state.partNodes).forEach(function (key) {
+      var on = !!(state.selected && state.selectedPart && key === state.selected + "|" + state.selectedPart);
+      state.partNodes[key].forEach(function (node) { node.classList.toggle("part-selected", on); });
+    });
+    updateSelectedOverlay();
+    updateHoverOverlay();
   }
 
   function updateBadges() {
@@ -313,22 +518,45 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     var loc = locateElement(id);
     if (!loc) return;
     state.selected = id;
+    state.selectedPart = null;
     state.selectedSlide = loc.slide.id;
+    state.hoverId = null;
     applySelectionClasses();
     renderSidebar();
+  }
+
+  function selectPart(id, part) {
+    var loc = locateElement(id);
+    if (!loc) return;
+    state.selected = id;
+    state.selectedSlide = loc.slide.id;
+    state.selectedPart = part && partExists(loc.element, part) ? part : null;
+    state.hoverId = null;
+    applySelectionClasses();
+    renderSidebar();
+  }
+
+  function selectTarget(target, part) {
+    if (!target) return;
+    if (part) selectPart(target, part);
+    else selectElement(target);
   }
 
   function selectSlideNote(slideId) {
     if (!slideById(slideId)) return;
     state.selected = null;
+    state.selectedPart = null;
     state.selectedSlide = slideId;
+    state.hoverId = null;
     applySelectionClasses();
     renderSidebar();
   }
 
   function clearSelection() {
     state.selected = null;
+    state.selectedPart = null;
     state.selectedSlide = null;
+    state.hoverId = null;
     applySelectionClasses();
     renderSidebar();
   }
@@ -345,6 +573,46 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     renderAnnotationList();
   }
 
+  function quickTagsFor(element, part) {
+    if (!part) {
+      return [
+        ["改文案", "把文案改为："],
+        ["改样式", "样式调整为："],
+        ["调位置", "位置/尺寸调整为："],
+        ["改数据", "数据改为："],
+        ["删除", "删除这个元素"],
+        ["放大", "放大这个元素"]
+      ];
+    }
+    if (/^value:/.test(part)) {
+      return [["改数值", "把这个数值改为："], ["改类别文字", "对应类别文字改为："]];
+    }
+    if (/^label:/.test(part)) {
+      return [["改类别文字", "类别文字改为："], ["改数值", "对应数值改为："]];
+    }
+    if (/^cell:/.test(part)) {
+      return [["改内容", "单元格内容改为："]];
+    }
+    return [];
+  }
+  function renderQuickTags() {
+    var host = $("#quick-tags");
+    if (!host) return;
+    host.textContent = "";
+    var loc = selectedElement();
+    quickTagsFor(loc ? loc.element : null, state.selectedPart).forEach(function (pair) {
+      var btn = el("button", "tag-btn", pair[0]);
+      btn.type = "button";
+      btn.addEventListener("click", function () {
+        var area = $("#instruction");
+        area.value = pair[1];
+        area.focus();
+        area.setSelectionRange(area.value.length, area.value.length);
+      });
+      host.appendChild(btn);
+    });
+  }
+
   function renderSidebar() {
     var loc = selectedElement();
     var info = $("#selection-info");
@@ -357,6 +625,16 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       info.appendChild(el("div", "sel-id", element.id));
       var meta = [loc.slide.id, element.type, element.role ? "role=" + element.role : null].filter(Boolean).join(" · ");
       info.appendChild(el("div", "sel-meta", meta));
+      if (state.selectedPart) {
+        info.appendChild(el("div", "sel-part", "子目标：" + describePart(element, state.selectedPart)));
+        var back = el("button", "link-btn part-back", "改选整个" + (element.type === "chart" ? "图表" : element.type === "table" ? "表格" : "元素"));
+        back.type = "button";
+        back.addEventListener("click", function (event) {
+          event.stopPropagation();
+          selectElement(element.id);
+        });
+        info.appendChild(back);
+      }
       var textPreview = "";
       if (element.type === "text") textPreview = Array.isArray(element.text) ? element.text.join(" / ") : element.text;
       else if (element.type === "table") textPreview = element.rows.map(function (r) { return r.join(" | "); }).join(" / ");
@@ -366,7 +644,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       info.appendChild(el("div", "sel-box", "x=" + element.x + " y=" + element.y + " w=" + element.w + " h=" + element.h));
       form.classList.remove("hidden");
       hint.classList.add("hidden");
-      $("#form-title").textContent = "给这个元素添加批注";
+      $("#form-title").textContent = state.selectedPart ? "给这个子目标添加批注" : "给这个元素添加批注";
     } else if (state.selectedSlide) {
       info.appendChild(el("div", "sel-id", "整页 · " + state.selectedSlide));
       info.appendChild(el("div", "sel-meta", "slide-level annotation"));
@@ -377,6 +655,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       form.classList.add("hidden");
       hint.classList.remove("hidden");
     }
+    renderQuickTags();
     renderAnnotationList();
     updateStats();
   }
@@ -403,10 +682,16 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       top.appendChild(el("span", "anno-author", a.author || "unknown"));
       card.appendChild(top);
 
-      var targetBtn = el("button", "anno-target", a.target ? "元素 " + a.target : "整页 " + (a.slide || "?"));
+      var targetLabel;
+      if (a.target) {
+        targetLabel = "元素 " + a.target + (a.part ? " · " + describePart(findElement(a.target), a.part) : "");
+      } else {
+        targetLabel = "整页 " + (a.slide || "?");
+      }
+      var targetBtn = el("button", "anno-target", targetLabel);
       targetBtn.type = "button";
       targetBtn.addEventListener("click", function () {
-        if (a.target) selectElement(a.target);
+        if (a.target) selectTarget(a.target, a.part || null);
         else if (a.slide) selectSlideNote(a.slide);
       });
       card.appendChild(targetBtn);
@@ -457,11 +742,18 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     if (event) event.preventDefault();
     var instruction = $("#instruction").value.trim();
     if (!instruction) { showMessage("请填写修改说明。", true); return; }
-    if (!state.selected && !state.selectedSlide) { showMessage("请先点击一个元素，或点击「整页批注」。", true); return; }
+    if (!state.selected && !state.selectedSlide) { showMessage("请先点击一个元素、子目标，或点击「整页批注」。", true); return; }
     var kind = $("#kind").value;
     var author = $("#author").value.trim() || "dev";
     try { localStorage.setItem("ppt-review-author", author); } catch (e) {}
-    var payload = { target: state.selected || null, slide: state.selectedSlide || null, kind: kind, author: author, instruction: instruction };
+    var payload = {
+      target: state.selected || null,
+      part: state.selected && state.selectedPart ? state.selectedPart : null,
+      slide: state.selectedSlide || null,
+      kind: kind,
+      author: author,
+      instruction: instruction
+    };
     try {
       if (state.served) {
         var resp = await api("/api/annotations/add", payload);
@@ -472,6 +764,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
           id: "a-local-" + state.localSeq,
           slide: payload.slide,
           target: payload.target,
+          part: payload.part,
           kind: kind,
           author: author,
           instruction: instruction,
@@ -530,7 +823,13 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       var resp = await api("/api/state");
       state.spec = resp.spec;
       state.annotations = (resp.annotations && resp.annotations.annotations) || [];
-      if (!state.selected || !locateElement(state.selected)) { state.selected = null; }
+      if (!state.selected || !locateElement(state.selected)) {
+        state.selected = null;
+        state.selectedPart = null;
+      } else if (state.selectedPart && !partExists(findElement(state.selected), state.selectedPart)) {
+        state.selectedPart = null;
+      }
+      if (!state.selected && state.selectedSlide && !slideById(state.selectedSlide)) state.selectedSlide = null;
       renderSlides();
       renderSidebar();
       showMessage("已刷新。", false);
@@ -539,26 +838,27 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     }
   }
 
+  function applyScale() {
+    var pane = $("#slides");
+    if (!pane) return;
+    var available = pane.clientWidth || BASE_CANVAS_W;
+    var scale = Math.min(1, Math.max(MIN_SCALE, available / BASE_CANVAS_W));
+    scale = Math.round(scale * 10000) / 10000;
+    pane.style.setProperty("--slide-scale", String(scale));
+    pane.setAttribute("data-slide-scale", scale.toFixed(4));
+  }
+
+  function setupResizeHandling() {
+    applyScale();
+    if (window.ResizeObserver) {
+      var observer = new ResizeObserver(function () { applyScale(); });
+      observer.observe($("#slides"));
+    } else {
+      window.addEventListener("resize", applyScale);
+    }
+  }
+
   function setupLibrary() {
-    var tags = $("#quick-tags");
-    [
-      ["改文案", "把文案改为："],
-      ["改样式", "样式调整为："],
-      ["调位置", "位置/尺寸调整为："],
-      ["改数据", "数据改为："],
-      ["删除", "删除这个元素"],
-      ["放大", "放大这个元素"]
-    ].forEach(function (pair) {
-      var btn = el("button", "tag-btn", pair[0]);
-      btn.type = "button";
-      btn.addEventListener("click", function () {
-        var area = $("#instruction");
-        area.value = pair[1];
-        area.focus();
-        area.setSelectionRange(area.value.length, area.value.length);
-      });
-      tags.appendChild(btn);
-    });
     document.querySelectorAll("[data-filter]").forEach(function (btn) {
       btn.addEventListener("click", function () { setAnnotationFilter(btn.getAttribute("data-filter")); });
     });
@@ -574,7 +874,11 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
   }
 
   async function init() {
-    $("#author").value = state.author || (function () { try { return localStorage.getItem("ppt-review-author") || "dev"; } catch (e) { return "dev"; } })();
+    try {
+      $("#author").value = localStorage.getItem("ppt-review-author") || "dev";
+    } catch (e) {
+      $("#author").value = "dev";
+    }
     setupLibrary();
     if (window.location.protocol !== "file:") {
       try {
@@ -600,6 +904,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     renderSlides();
     renderSidebar();
     setAnnotationFilter("open");
+    setupResizeHandling();
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
