@@ -1,43 +1,6 @@
 # Changelog
 
-本文件记录已经完成的变更与验证结果；当前版本号以 `package.json` 为准。
-
-## [Unreleased]
-
-当前版本 `0.0.1` 下已完成、记录在案的变更（在 v0.0.1 初始提交之后）。
-
-### Added
-
-- **图表标签/图例配置**：chart 元素新增 `showPercent`（饼图默认 true）、`showCategoryName`（饼图，默认 false）、`showSeriesName`（默认 false）、`legendFontSize` / `dataLabelFontSize`（pt，6–72，默认 10）、`legendColor` / `dataLabelColor`（默认 `fg`），并加入 `set_style` 白名单；编译与预览统一读取。
-- **文本行间距/段间距**：text 元素新增 `lineSpacing`（pt）或 `lineSpacingMultiple`（倍数，二选一）与 `paraSpaceBefore` / `paraSpaceAfter`（pt）；编译器映射为 OOXML `a:lnSpc` / `a:spcBef` / `a:spcAft`（同时修复旧实现 `paraSpaceAfterPt` 拼写不被 PptxGenJS 识别、bullet 段后距实际未写入的问题），快照与评审页近似渲染。
-- **页面/图层 ops**：`set_slide { slide, background?, notes? }`（`background: null` 恢复主题背景）与 `move_element { id, index }`（0-based 图层位置），无需删页重建即可改封面背景/备注或调整元素叠放顺序。
-- **评审页自动刷新**：本地服务模式下每 2.5 秒轮询 `/api/state`，窗口重新聚焦/可见时也拉取；模型 `ppt_apply` / `resolve` 后自动更新内容与批注并保留当前选中/草稿；保留手动“刷新”按钮。
-- 插件加载日志 `[opencode-ppt-creator] loaded v0.0.1 (namespace ppt, 6 tools) from <dir>`，便于确认当前加载版本；`/favicon.ico` 返回 204 且页面使用内联空 favicon，消除控制台 404。
-- **柱状图/折线图数值轴预览与导出对齐**：新增 `src/axis.js` 的 `computeValueAxisScale(values)`（0..nice，5 等分）；编译时把同一结果写入 OOXML `valAxisMinVal` / `valAxisMaxVal` / `valAxisMajorUnit`，并显式设置轴线/刻度颜色（`muted`）、轴标签 12pt 主题字体、图表数据标签/图例主题字体；快照与评审页绘制相同的 Y 轴竖线、刻度线、刻度标签、X 轴基线、分类刻度与分类标签，bar 高度与 line 点位置按同一轴刻度映射，不再出现“预览没有坐标系、导出多出坐标系”。`showValue=false` 仅隐藏数据点数值标签，数值轴仍保留。
-- **预览/导出同步校验**：新增 `out/build.json`（`{ revision, builtAt, pluginVersion, slideCount, elementCount }`）；revision 为 `deck.json` 规范化后的 10 位 SHA-1，同时写入 PPTX subject 元数据与 review HTML。评审页顶栏显示 `rev xxxxxxxxxx · HH:MM · 与 PPTX 同步`；本地服务实时检查 `deck.json` 与 `build.json`/`out/deck.pptx` 是否一致，过期或缺少导出时显示红色 `已过期` 与顶部警告条；`/api/state` 新增 `build`、`currentRevision`、`stale` 字段；`ppt_apply`/`ppt_render`/CLI 返回 `revision`。
-- **图表/表格子目标批注（`part`）**：批注新增可选 `part` 字段——图表 `value:<index>` / `label:<index>`、表格 `cell:<row>,<col>`（0-based；`part` 需要同时提供 `target`）；批注工具、本地评审服务 API、`annotations.json` 全链路支持并校验格式/类型/越界，旧批注无 `part` 时兼容为元素级。
-- **精确编辑 ops**：`set_chart_point { id, index, value?, label? }` 与 `set_table_cell { id, row, col, text }`，与 `part` 一一对应，避免为改一个数值/单元格重写整组数据。
-- 评审页可点选子目标：柱状图柱体与数值文本（`value:i`）、类别标签（`label:i`）、折线图数据点与数值标签（`value:i`）、饼图扇区 SVG（`value:i`）、饼图图例（`label:i`）、表格单元格（`cell:r,c`）；侧栏显示子目标说明与“改选整个图表/表格”，快捷标签按子目标切换（改数值/改类别文字/改内容），批注列表显示子目标描述并可点击回到对应子目标。
-
-### Fixed
-
-- **柱状图预览配色与导出不一致**：单系列 bar 的导出由 PptxGenJS 按 `chartColors` 逐柱写入 `c:dPt`（默认蓝/绿/橙/灰），此前快照与评审页固定取首色导致预览全蓝。现预览按 `palette[i % palette.length]` 逐柱取色，显式单色 `chartColors: ["accent"]` 时两边同为单色；line 保持首色（导出无逐点 `dPt`），pie 逐扇区取色。
-- **预览忽略 `showValue`**：bar/line 快照与评审页按 `showValue !== false` 决定是否绘制数值标签（隐藏时不再为数值标签预留空间）；导出保持原 `showValue` 行为。
-- **饼图数据标签**：编译器不再强制饼图 `showPercent=true` / `showValue=false`，改为 `showValue`（默认 false）、`showPercent`（默认 true；若显式 `showValue: true` 且未设置 `showPercent`，默认只显示数值，避免与百分比重复）、`showCategoryName`、`showSeriesName` 可配置；快照与评审页在扇区内绘制对应标签（如默认 `40%`），可关闭百分比、只显示数值/类别/系列或全部关闭。
-- **图例/数据标签字号颜色**：`legendFontSize` / `dataLabelFontSize` / `legendColor` / `dataLabelColor` 在 PPTX、快照、评审页生效；预览默认字号与导出一致为 10pt（此前预览 12px 与导出 10pt 不一致）。
-- **分类标签被部分查看器显示为 1/2/3/4**：`compilePptx` 写出 PPTX 后用 JSZip 把图表中单层 `<c:multiLvlStrRef>` 规范化为 `<c:strRef>` + `<c:strCache>`（保留公式与缓存值，`jszip` 移入正式依赖），并在多份导出产物与内嵌工作簿中验证分类缓存为原始中文标签。
-- **悬停/选中遮挡文本框**：移除 `.el:hover` / `.el.selected` 的 `z-index` 抬高；高亮改由画布顶层 `pointer-events: none` 的 `.slide-overlay` 绘制，元素层序始终等于 `elements` 数组顺序，悬停底层卡片不再盖住或挡住前景文本框。
-- **评审页窄窗口被截断**：画布保留 1120×630 逻辑坐标与百分比定位，外层 `.slide-viewport` 按 `#slides` 可用宽度通过 CSS `transform: scale()` 整体缩放（`scale = min(1, 可用宽度 / 1120)`，最小 0.35，`ResizeObserver` 实时更新）；1024/800 宽度下整页完整可见、无横向滚动，点击命中自动随缩放换算，`deck.json`/快照/批注坐标不变。
-- 折线图预览不再把 SVG 内文本/圆点随非等比 viewBox 拉伸变形：折线点、数值标签改为 HTML 绝对定位标记。
-
-### Changed
-
-- 工具说明（`ppt_apply` / `ppt_annotations`）补充新 ops、`part` 约定、图表/文本新字段与图层顺序规则；`ppt_apply` 描述明确“背景矩形放在前景文字之前”。
-- 插件版本常量 `PLUGIN_VERSION` 由单测与 `package.json` 对齐，避免文档/版本漂移。
-- 文档结构：`README.md` 精简为项目入口（简介、功能、环境要求、快速开始、文档索引）；详细内容拆分到 `docs/guide.md`、`docs/review.md`、`docs/cli.md`、`docs/development.md`。npm 包 `files` 显式列出这四份公开文档。
-- 测试：单元/集成测试 40 → 55 项；浏览器交互检查共 76 项（43 项评审页/子目标/缩放 + 33 项图表一致性/数值轴/文本间距/自动刷新/新 ops/同步 rev 过期提示），全部通过。
-- `set_style` 目标方式校验：`id` / `ids` / `selector` 必须且只能提供一个，多个同时提供时明确报错（修复 `id` + `ids` 同时出现时静默优先 `id` 的问题）。
-- 快照折线图首尾分类标签改为向内对齐（首个默认左对齐、末尾右对齐），避免在元素边界被裁剪。
+本文件只记录已发版的变更；当前版本号以 `package.json` 为准。
 
 ## [0.0.1] - 2026-12-27
 
