@@ -70,6 +70,40 @@ test("Windows-reserved deck names and slide ids are rejected", () => {
   }
 })
 
+test("text spacing and extended chart fields validate", () => {
+  const spec = makeBaseSpec()
+  const text = spec.slides[1].elements.find((e) => e.id === "s02.bullets")
+  text.lineSpacing = 28
+  text.paraSpaceBefore = 4
+  text.paraSpaceAfter = 12
+  const chart = spec.slides[1].elements.find((e) => e.id === "s02.chart")
+  Object.assign(chart, {
+    showPercent: false,
+    showCategoryName: true,
+    showSeriesName: true,
+    legendFontSize: 18,
+    dataLabelFontSize: 14,
+    legendColor: "accent",
+    dataLabelColor: "DC2626",
+  })
+  assert.deepEqual(validateSpec(spec), [])
+
+  const bad = makeBaseSpec()
+  const badText = bad.slides[1].elements.find((e) => e.id === "s02.bullets")
+  Object.assign(badText, { lineSpacing: 28, lineSpacingMultiple: 1.5, paraSpaceBefore: -1, paraSpaceAfter: 999 })
+  const badChart = bad.slides[1].elements.find((e) => e.id === "s02.chart")
+  Object.assign(badChart, { legendFontSize: 100, dataLabelFontSize: 2, legendColor: "nope", showPercent: "yes", showCategoryName: 1 })
+  const errors = validateSpec(bad)
+  assert.ok(errors.some((e) => e.includes("either lineSpacing") && e.includes("not both")))
+  assert.ok(errors.some((e) => e.includes("paraSpaceBefore") && e.includes("between 0 and 200")))
+  assert.ok(errors.some((e) => e.includes("paraSpaceAfter") && e.includes("between 0 and 200")))
+  assert.ok(errors.some((e) => e.includes("legendFontSize") && e.includes("between 6 and 72")))
+  assert.ok(errors.some((e) => e.includes("dataLabelFontSize") && e.includes("between 6 and 72")))
+  assert.ok(errors.some((e) => e.includes("legendColor")))
+  assert.ok(errors.some((e) => e.includes("showPercent") && e.includes("boolean")))
+  assert.ok(errors.some((e) => e.includes("showCategoryName") && e.includes("boolean")))
+})
+
 test("validateSpec rejects duplicate slide ids and non-object specs", () => {
   assert.deepEqual(validateSpec(null), ["spec must be an object"])
   const spec = makeBaseSpec()

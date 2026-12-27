@@ -17,7 +17,9 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     filter: "open",
     nodes: {},
     partNodes: {},
-    localSeq: 0
+    localSeq: 0,
+    fingerprint: "",
+    polling: false
   };
 
   function $(sel) { return document.querySelector(sel); }
@@ -167,8 +169,13 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     node.style.justifyContent = element.valign === "middle" ? "center" : element.valign === "bottom" ? "flex-end" : "flex-start";
     node.style.padding = ((element.margin === undefined ? 0.04 : element.margin) * PX_PER_IN) + "px";
     var lines = Array.isArray(element.text) ? element.text : [element.text];
-    lines.forEach(function (line) {
+    var fontPx = (element.fontSize || 16) * PT_TO_PX;
+    if (element.lineSpacing !== undefined) node.style.lineHeight = (element.lineSpacing * PT_TO_PX).toFixed(1) + "px";
+    else if (element.lineSpacingMultiple !== undefined) node.style.lineHeight = (fontPx * element.lineSpacingMultiple).toFixed(1) + "px";
+    var paraGapPx = ((element.paraSpaceBefore || 0) + (element.paraSpaceAfter === undefined ? (element.bullet ? 10 : 0) : element.paraSpaceAfter)) * PT_TO_PX;
+    lines.forEach(function (line, index) {
       var row = el("div", "text-line");
+      if (index > 0 && paraGapPx > 0) row.style.marginTop = paraGapPx.toFixed(1) + "px";
       if (element.bullet) {
         row.className += " bullet";
         row.textContent = "• " + line;
@@ -225,15 +232,34 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     var labels = (element.labels || []).map(String);
     var textColor = resolveColor("fg", theme);
     var mutedColor = resolveColor("muted", theme);
+    var dataLabelFontPx = (element.dataLabelFontSize === undefined ? 10 : element.dataLabelFontSize) * PT_TO_PX;
+    var legendFontPx = (element.legendFontSize === undefined ? 10 : element.legendFontSize) * PT_TO_PX;
+    var dataLabelColor = resolveColor(element.dataLabelColor || "fg", theme);
+    var legendColor = resolveColor(element.legendColor || "fg", theme);
+    var showPointLabels = element.showValue !== false;
     var svgNS = "http://www.w3.org/2000/svg";
 
     if (element.chartType === "pie") {
       var total = values.reduce(function (a, b) { return a + Math.max(0, b); }, 0) || 1;
       var showLegend = element.showLegend !== false;
+      var pieShowValue = element.showValue === true;
+      var pieShowPercent = element.showPercent !== undefined ? element.showPercent === true : element.showValue !== true;
+      var pieShowCategory = element.showCategoryName === true;
+      var pieShowSeries = element.showSeriesName === true && !!element.seriesName;
+      var pieLabelText = function (value, index) {
+        var pieces = [];
+        if (pieShowSeries) pieces.push(String(element.seriesName));
+        if (pieShowCategory) pieces.push(labels[index] === undefined ? "" : labels[index]);
+        if (pieShowValue) pieces.push(String(value));
+        if (pieShowPercent) pieces.push(Math.round((Math.max(0, value) / total) * 100) + "%");
+        return pieces.filter(function (piece) { return piece !== ""; }).join(" ");
+      };
       var wrap = el("div", "chart-pie" + (showLegend ? "" : " no-legend"));
+      var pieWrap = el("div", "pie-wrap");
       var svg = document.createElementNS(svgNS, "svg");
       svg.setAttribute("viewBox", "0 0 100 100");
       svg.setAttribute("class", "pie-svg");
+      var labelSpecs = [];
       if (values.length === 1) {
         var circle = document.createElementNS(svgNS, "circle");
         circle.setAttribute("cx", "50");
@@ -244,6 +270,8 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
         circle.setAttribute("vector-effect", "non-scaling-stroke");
         markPart(circle, element, "value:0");
         svg.appendChild(circle);
+        var onlyLabel = pieLabelText(values[0], 0);
+        if (onlyLabel) labelSpecs.push({ x: 50, y: 50, text: onlyLabel });
       } else {
         var angle = -Math.PI / 2;
         values.forEach(function (value, i) {
@@ -262,17 +290,40 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
           path.setAttribute("vector-effect", "non-scaling-stroke");
           markPart(path, element, "value:" + i);
           svg.appendChild(path);
+          var label = pieLabelText(value, i);
+          if (label) {
+            var mid = a0 + slice / 2;
+            labelSpecs.push({ x: 50 + 46 * 0.62 * Math.cos(mid), y: 50 + 46 * 0.62 * Math.sin(mid), text: label });
+          }
           angle = a1;
         });
       }
-      wrap.appendChild(svg);
+      pieWrap.appendChild(svg);
+      if (labelSpecs.length > 0) {
+        var labelsLayer = el("div", "pie-dlabels");
+        labelSpecs.forEach(function (spec) {
+          var lab = el("span", "pie-dlabel", spec.text);
+          lab.style.left = spec.x.toFixed(2) + "%";
+          lab.style.top = spec.y.toFixed(2) + "%";
+          lab.style.fontSize = dataLabelFontPx.toFixed(1) + "px";
+          lab.style.color = dataLabelColor;
+          labelsLayer.appendChild(lab);
+        });
+        pieWrap.appendChild(labelsLayer);
+      }
+      wrap.appendChild(pieWrap);
       if (showLegend) {
         var legend = el("div", "pie-legend");
-        legend.style.color = textColor;
+        legend.style.color = legendColor;
+        legend.style.fontSize = legendFontPx.toFixed(1) + "px";
+        legend.style.gap = Math.max(4, legendFontPx * 0.35).toFixed(1) + "px";
+        var swatchSize = Math.max(8, Math.min(16, legendFontPx * 0.8));
         labels.forEach(function (label, i) {
           var item = el("div", "legend-item");
           var sw = el("span", "legend-swatch");
           sw.style.background = palette[i % palette.length];
+          sw.style.width = swatchSize.toFixed(1) + "px";
+          sw.style.height = swatchSize.toFixed(1) + "px";
           item.appendChild(sw);
           item.appendChild(el("span", "legend-text", label));
           markPart(item, element, "label:" + i);
@@ -321,11 +372,14 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
         var hit = el("span", "line-hit");
         var dot = el("span", "line-dot");
         dot.style.background = palette[0];
-        var valueSpan = el("span", "line-val", p.value);
-        valueSpan.style.color = mutedColor;
         point.appendChild(hit);
         point.appendChild(dot);
-        point.appendChild(valueSpan);
+        if (showPointLabels) {
+          var valueSpan = el("span", "line-val", p.value);
+          valueSpan.style.color = dataLabelColor;
+          valueSpan.style.fontSize = dataLabelFontPx.toFixed(1) + "px";
+          point.appendChild(valueSpan);
+        }
         markPart(point, element, "value:" + i);
         plot.appendChild(point);
       });
@@ -344,21 +398,25 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
 
     var bars = el("div", "chart-bars");
     var maxV = Math.max.apply(null, values.concat([0.0001]));
+    var reservePx = showPointLabels ? 36 : 18;
     values.forEach(function (value, i) {
       var col = el("div", "bar-col");
-      var val = el("div", "bar-val", value);
-      val.style.color = mutedColor;
-      markPart(val, element, "value:" + i);
+      if (showPointLabels) {
+        var val = el("div", "bar-val", value);
+        val.style.color = dataLabelColor;
+        val.style.fontSize = dataLabelFontPx.toFixed(1) + "px";
+        markPart(val, element, "value:" + i);
+        col.appendChild(val);
+      }
       var bar = el("div", "bar");
       var h = Math.max(4, (value / maxV) * 100);
-      bar.style.height = "calc(" + h.toFixed(1) + "% - 36px)";
-      bar.style.background = palette[0];
+      bar.style.height = "calc(" + h.toFixed(1) + "% - " + reservePx + "px)";
+      // PptxGenJS colors single-series bars point-by-point from chartColors (dPt per bar).
+      bar.style.background = palette[i % palette.length];
       markPart(bar, element, "value:" + i);
       var cat = el("div", "bar-cat", labels[i] === undefined ? "" : labels[i]);
-      cat.style.color = textColor;
-      cat.style.opacity = "0.75";
+      cat.style.color = mutedColor;
       markPart(cat, element, "label:" + i);
-      col.appendChild(val);
       col.appendChild(bar);
       col.appendChild(cat);
       bars.appendChild(col);
@@ -758,6 +816,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       if (state.served) {
         var resp = await api("/api/annotations/add", payload);
         state.annotations = resp.annotations || [];
+        syncFingerprint();
       } else {
         state.localSeq += 1;
         state.annotations.push({
@@ -788,6 +847,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
       if (state.served) {
         var resp = await api("/api/annotations/resolve", { id: id });
         state.annotations = resp.annotations || [];
+        syncFingerprint();
       } else {
         state.annotations.forEach(function (a) {
           if (a.id === id) {
@@ -817,25 +877,61 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
-  async function refreshFromServer() {
-    if (!state.served) { window.location.reload(); return; }
+  function stateFingerprint(spec, annotations) {
+    return JSON.stringify({ spec: spec, annotations: annotations });
+  }
+  function syncFingerprint() {
+    state.fingerprint = stateFingerprint(state.spec, state.annotations);
+  }
+  function applyRemoteState(resp) {
+    state.spec = resp.spec;
+    state.annotations = (resp.annotations && resp.annotations.annotations) || [];
+    if (!state.selected || !locateElement(state.selected)) {
+      state.selected = null;
+      state.selectedPart = null;
+    } else if (state.selectedPart && !partExists(findElement(state.selected), state.selectedPart)) {
+      state.selectedPart = null;
+    }
+    if (!state.selected && state.selectedSlide && !slideById(state.selectedSlide)) state.selectedSlide = null;
+    syncFingerprint();
+  }
+
+  async function checkForUpdates(manual) {
+    if (!state.served) {
+      if (manual) window.location.reload();
+      return false;
+    }
+    if (state.polling) return false;
+    state.polling = true;
     try {
       var resp = await api("/api/state");
-      state.spec = resp.spec;
-      state.annotations = (resp.annotations && resp.annotations.annotations) || [];
-      if (!state.selected || !locateElement(state.selected)) {
-        state.selected = null;
-        state.selectedPart = null;
-      } else if (state.selectedPart && !partExists(findElement(state.selected), state.selectedPart)) {
-        state.selectedPart = null;
+      if (!resp || !resp.spec) return false;
+      var incomingAnnotations = (resp.annotations && resp.annotations.annotations) || [];
+      var incomingFingerprint = stateFingerprint(resp.spec, incomingAnnotations);
+      var changed = incomingFingerprint !== state.fingerprint;
+      if (changed) {
+        applyRemoteState({ spec: resp.spec, annotations: resp.annotations });
+        renderSlides();
+        renderSidebar();
+        setAnnotationFilter(state.filter);
       }
-      if (!state.selected && state.selectedSlide && !slideById(state.selectedSlide)) state.selectedSlide = null;
-      renderSlides();
-      renderSidebar();
-      showMessage("已刷新。", false);
+      if (manual) showMessage(changed ? "已刷新，内容已更新。" : "已是最新内容。", false);
+      return changed;
     } catch (error) {
-      showMessage("刷新失败：" + error.message, true);
+      if (manual) showMessage("刷新失败：" + error.message, true);
+      return false;
+    } finally {
+      state.polling = false;
     }
+  }
+
+  async function refreshFromServer() {
+    await checkForUpdates(true);
+  }
+
+  async function pollForUpdates() {
+    if (!state.served || document.hidden) return;
+    await checkForUpdates(false);
   }
 
   function applyScale() {
@@ -888,6 +984,7 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
           state.spec = resp.spec;
           state.annotations = (resp.annotations && resp.annotations.annotations) || [];
           state.assetBase = "/assets/";
+          syncFingerprint();
         }
       } catch (e) {
         state.served = false;
@@ -905,6 +1002,13 @@ export const REVIEW_CLIENT_SCRIPT = String.raw`
     renderSidebar();
     setAnnotationFilter("open");
     setupResizeHandling();
+    if (state.served) {
+      window.setInterval(pollForUpdates, 2500);
+      window.addEventListener("focus", pollForUpdates);
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) pollForUpdates();
+      });
+    }
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);

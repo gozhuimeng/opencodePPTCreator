@@ -1,6 +1,6 @@
 import { build } from "esbuild"
 
-const external = ["@opencode/plugin", "pptxgenjs", "@resvg/resvg-js"]
+const external = ["@opencode/plugin", "pptxgenjs", "jszip", "@resvg/resvg-js"]
 
 await build({
   entryPoints: ["src/plugin.js"],

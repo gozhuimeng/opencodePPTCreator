@@ -50,6 +50,18 @@ test("generateReviewHtml embeds spec + annotations safely and ships valid client
   assert.ok(REVIEW_CLIENT_SCRIPT.includes("cell:"))
   assert.ok(REVIEW_CLIENT_SCRIPT.includes("ResizeObserver"))
   assert.ok(REVIEW_CLIENT_SCRIPT.includes("part: state.selected && state.selectedPart ? state.selectedPart : null"))
+  // Chart/table/text preview parity + auto refresh + favicon.
+  assert.ok(html.includes('<link rel="icon" href="data:,">'))
+  assert.ok(html.includes(".pie-dlabels"))
+  assert.ok(html.includes(".line-point"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("element.showPercent !== undefined ? element.showPercent === true : element.showValue !== true"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("element.showValue !== false"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("palette[i % palette.length]"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("dataLabelFontSize"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("lineSpacing"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("pollForUpdates"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("setInterval(pollForUpdates, 2500)"))
+  assert.ok(REVIEW_CLIENT_SCRIPT.includes("addEventListener(\"focus\", pollForUpdates)"))
 })
 
 test("review server persists part annotations and rejects invalid parts", async () => {
@@ -122,6 +134,10 @@ test("review server serves state/html, persists annotation mutations and protect
     assert.equal(state.deck, "main")
     assert.equal(state.spec.slides.length, 2)
     assert.deepEqual(state.annotations.annotations, [])
+
+    const favicon = await fetch(`${server.url}favicon.ico`)
+    assert.equal(favicon.status, 204)
+    assert.equal((await favicon.text()).length, 0)
 
     const pageRes = await fetch(server.url)
     assert.equal(pageRes.status, 200)

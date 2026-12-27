@@ -45,6 +45,14 @@ OpenCode V2 插件：用结构化的 `deck.json` 创作**原生可编辑**的 Po
 msg="loading plugin" id=/home/zephyr/Projects/Agent/AgentTool/OpenCodePPTCreator entrypoint=file:///.../dist/index.js
 ```
 
+> **重建 `dist/` 后需要让运行中的会话重新加载插件**：OpenCode 每个模型请求都会快照工具定义，已经在运行的会话/服务可能继续使用旧 schema（表现为新 op 报 `unknown op`、新字段不生效）。修改 `src/` 并 `npm run build` 后，请重启 OpenCode 或至少重载会话（必要时 `opencode service restart` 后新开会话），并在日志确认出现：
+>
+> ```text
+> [opencode-ppt-creator] loaded v0.0.1 (namespace ppt, 6 tools) from /path/to/project
+> ```
+>
+> 评审服务由 CLI 独立启动，只需重启 `opencode-ppt review` 进程即可，不受会话影响。
+
 正式发布后的配置形式：
 
 ```jsonc
@@ -106,6 +114,8 @@ decks/<deck>/
   { "op": "set_chart_point", "id": "s02.chart", "index": 1, "value": 25, "label": "编辑" },
   { "op": "set_table_cell", "id": "s02.table", "row": 2, "col": 1, "text": "流程自动化" },
   { "op": "set_notes", "slide": "s02", "notes": "讲清楚三条主线的优先级" },
+  { "op": "set_slide", "slide": "s01", "background": "0F172A", "notes": "深色封面" },
+  { "op": "move_element", "id": "s02.title", "index": 6 },
   { "op": "set_theme", "set": { "accent": "DC2626", "font": "Microsoft YaHei" } },
   { "op": "add_slide", "slide": { "id": "s03", "elements": [] }, "index": 2 },
   { "op": "remove_slide", "slide": "s03" },
@@ -114,11 +124,14 @@ decks/<deck>/
 ```
 
 - 一批 ops 要么全部成功，要么抛错且不写盘；错误信息带 `ops[i] <op>: ...` 或最终 spec 校验错误列表。
-- `set_style` 的 `set` 字段按元素类型白名单校验：`text`（fontSize/bold/italic/underline/color/align/valign/bullet/margin/fontFace）、`rect`（fill/line/lineWidth/transparency）、`table`（fontSize/color/fill/headerFill/headerColor）、`chart`（chartType/seriesName/showLegend/showValue/chartColors）、`image`（alt）。
+- `set_style` 的 `set` 字段按元素类型白名单校验：`text`（fontSize/bold/italic/underline/color/align/valign/bullet/margin/fontFace/lineSpacing/lineSpacingMultiple/paraSpaceBefore/paraSpaceAfter）、`rect`（fill/line/lineWidth/transparency）、`table`（fontSize/color/fill/headerFill/headerColor）、`chart`（chartType/seriesName/showLegend/showValue/showPercent/showCategoryName/showSeriesName/chartColors/legendFontSize/dataLabelFontSize/legendColor/dataLabelColor）、`image`（alt）。
 - `selector` 支持 `{ slide?, type?, role? }`，可用一条 op 跨页批量改样式。
 - `set_theme` 改的是 token，所有引用该 token 的元素一起变。
 - `set_chart_point { id, index, value?, label? }` 只改图表某一个数据点的数值和/或类别文字（索引 0-based，`value` 为数字，`label` 为非空字符串或数字，至少给一个）；`set_table_cell { id, row, col, text }` 只改表格某一个单元格（0-based，表头行是 row 0）。它们与评审页的子目标 `part` 对应：`value:1` / `label:1` → `set_chart_point index:1`，`cell:2,1` → `set_table_cell row:2, col:1`。
+- `set_slide { slide, background?, notes? }`：只改页面属性，不重建元素/不丢批注；`background` 为颜色 token/hex，传 `null` 恢复主题背景，`notes` 为字符串。`move_element { id, index }`：把元素移动到所在页 `elements` 数组的最终 0-based 位置（0 = 最底层，最后 = 最上层），用于调整图层顺序。
 - 图层顺序 = `elements` 数组顺序：背景矩形要放在前景文字之前，否则会盖住文字（PPTX 与评审页一致）。
+- 文本排版：`lineSpacing`（固定行高，磅/pt，1–400）或 `lineSpacingMultiple`（倍数，0.5–5，二者不能同时设置）；`paraSpaceBefore` / `paraSpaceAfter`（段落间距，磅/pt，0–200；`bullet: true` 时 `paraSpaceAfter` 默认 10，否则 0；显式传 0 可关闭）。
+- 图表标签/图例：`showValue`（bar/line 默认 true，pie 默认 false）、`showPercent`（pie 默认 true；若显式 `showValue: true` 且未设置 `showPercent`，默认只显示数值，避免“数值 40%”重复；设为 false 可关闭扇区百分比）、`showCategoryName` 与 `showSeriesName`（默认 false；`showCategoryName` 仅对饼图生效）、`legendFontSize` / `dataLabelFontSize`（pt，默认 10）、`legendColor` / `dataLabelColor`（默认 `fg`）。注意：默认 `chartColors` 下单系列 bar 会逐柱取色（蓝/绿/橙/灰），`line` 使用第一个颜色，`pie` 逐扇区取色；预览图与导出一致。
 
 ### Deck Spec 元素字段
 
@@ -126,10 +139,10 @@ decks/<deck>/
 
 | type | 专有字段 |
 |---|---|
-| `text` | `text`（字符串或字符串数组，数组每项一行）；`fontSize`(6–144，默认 16)、`bold`、`italic`、`underline`、`color`（hex 或 token，默认 `fg`）、`align`(left/center/right)、`valign`(top/middle/bottom)、`bullet`(true 时数组每项带 `•`)、`margin`(默认 0.04)、`fontFace` |
+| `text` | `text`（字符串或字符串数组，数组每项一行）；`fontSize`(6–144，默认 16)、`bold`、`italic`、`underline`、`color`（hex 或 token，默认 `fg`）、`align`(left/center/right)、`valign`(top/middle/bottom)、`bullet`(true 时数组每项带 `•`)、`margin`(默认 0.04)、`fontFace`；行距 `lineSpacing`(pt, 1–400) 或 `lineSpacingMultiple`(0.5–5) 二选一；段间距 `paraSpaceBefore` / `paraSpaceAfter`(pt, 0–200) |
 | `rect` | `fill`（hex 或 token，默认 `card`）、`line`、`lineWidth`、`transparency`(0–100) |
 | `table` | `rows`（二维字符串/数字，第一行表头）；`colW`（列宽数组，和 `w` 误差 ≤0.25in）；`rowH`（数字或数组，默认 0.42）；`fontSize`(6–72)、`color`、`fill`、`headerFill`（默认 `accent`）、`headerColor`（默认 `bg`） |
-| `chart` | `chartType`（`bar` / `line` / `pie`）、`labels`、`values`（等长）、`seriesName`、`showLegend`（饼图默认 true）、`showValue`、`chartColors`（1–8 个颜色或 token，默认 `accent, accent2, accent3, muted`） |
+| `chart` | `chartType`（`bar` / `line` / `pie`）、`labels`、`values`（等长）、`seriesName`、`showLegend`（饼图默认 true）、`showValue`（bar/line 默认 true，pie 默认 false）、`showPercent`（pie 默认 true；显式 `showValue: true` 且未设 `showPercent` 时默认关闭以避免重复标签）、`showCategoryName`（pie，默认 false）、`showSeriesName`（默认 false）、`chartColors`（1–8 个颜色或 token，默认 `accent, accent2, accent3, muted`；bar 逐柱取色、line 取首色、pie 逐扇区取色）、`legendFontSize` / `dataLabelFontSize`（pt，6–72，默认 10）、`legendColor` / `dataLabelColor`（默认 `fg`） |
 | `image` | `path`（相对 deck 目录的安全路径，正斜杠、禁止 `..`）或 `data`（`data:image/...`），二者取其一；`alt` |
 
 Slide 字段：`id`（唯一）、`notes?`、`background?`（hex 或 token）、`elements`。
@@ -166,6 +179,8 @@ node bin/opencode-ppt.js review --deck main
 - **悬停与高亮**：不再用 `z-index` 抬高悬停/选中元素，高亮框画在画布顶层的非交互 overlay 上（`pointer-events: none`），子目标用自身描边/stroke 高亮；因此鼠标移到卡片等底层形状上时不会把它抬到前景文字之上，也不会挡住文本框的点击。
 - 提交即通过 `POST /api/annotations/add` 写入 `annotations.json`（含 `part`），并同步刷新静态 `out/review.html`。
 - 有未解决批注的元素右上角显示橙色数字；支持“标为已解决”、查看模型回复、按“未解决/全部”筛选、“刷新”重新拉取状态。
+- **自动刷新**：本地服务模式下页面每 2.5 秒轮询 `/api/state`，窗口重新获得焦点/变为可见时也会拉取；模型执行 `ppt_apply` / `resolve` 后页面自动更新内容与批注，保留当前选中的元素/子目标与正在填写的批注草稿。“刷新”按钮仍可手动拉取并提示“已是最新内容/已刷新”。
+- `/favicon.ico` 返回 204 且页面带 `<link rel="icon" href="data:,">`，不会在控制台产生 404 噪声。
 - 仅监听 `127.0.0.1`，无鉴权；不要把端口暴露到公网。
 - 静态 HTML 模式（`file://`）不会请求 `/api/state`，状态条会显示“静态预览”。
 
@@ -202,7 +217,8 @@ node bin/opencode-ppt.js review --deck main
 为什么不是直接截 PPTX：MVP 不强制依赖 LibreOffice/Chromium。`ppt_snapshot` 用与 `deck.json` 相同的数据渲染 SVG，再用 resvg 光栅化为 PNG：
 
 - 输出：`decks/<deck>/out/snapshots/<slide>.png`；默认 `scale=1.5` → 1920×1080；`scale=1` → 1280×720。
-- 渲染内容：背景、文本（按字宽近似折行、对齐、项目符号、垂直对齐、裁剪）、矩形、表格、柱状/折线/饼图、内嵌/文件图片、透明度。
+- 渲染内容：背景、文本（按字宽近似折行、对齐、项目符号、垂直对齐、裁剪、`lineSpacing`/`lineSpacingMultiple`/段间距）、矩形、表格、柱状/折线/饼图、内嵌/文件图片、透明度。
+- **图表预览与导出对齐**：单系列 bar 逐柱取色（`chartColors` 顺序，与导出的 `c:dPt` 一致）；line 使用首个颜色；`showValue` 同时控制 bar/line 数值标签与导出；pie 支持 `showPercent` / `showValue` / `showCategoryName` / `showSeriesName` 数据标签（默认显示百分比），预览在扇区上绘制同样文字；`legendFontSize` / `dataLabelFontSize` / `legendColor` / `dataLabelColor` 同时作用于预览与导出。编译后会把 bar/line 分类引用的 `<c:multiLvlStrRef>` 规范化为 `<c:strRef>`，避免部分查看器把分类显示成 1/2/3/4。
 - 返回的是路径而不是内联图片；模型用 OpenCode 内置 `read` 工具读取 PNG 路径即可获得图像输入。工具描述里已写明这一步。
 - 它是**接近的视觉预览**，不是 PowerPoint 像素级截图：字体度量、自动缩字、行距、表格行高、图表样式与 PowerPoint 存在差异；最终版式仍建议在 PowerPoint/WPS 中抽查。
 - 字体适配：resvg 只认已安装的精确字体族，不会像浏览器那样沿 CSS 回退。截图时会探测系统字体并挑选最接近的已安装字体：
@@ -245,7 +261,7 @@ opencode-ppt --help
 
 **验证状态（如实说明）**：
 
-- 已在 Linux（Arch，Node v26.13.1，OpenCode v2.6.7）完成：`npm test` 40 项全部通过；本地浏览器交互检查 43 项全部通过（真实 Chromium 驱动 review 页面：悬停/选中 overlay 不遮挡文本框、响应式缩放 1024/800 宽度、条形/折线/饼图/表格子目标批注、新 ops 批量修改与刷新、静态模式）；早前完整链路 E2E 21 项检查通过（脚本与截图在 `.test-backups/`）；OpenCode 日志确认本地路径插件成功 `loading plugin`（尚未做真实模型对话调用）。
+- 已在 Linux（Arch，Node v26.13.1，OpenCode v2.6.7）完成：`npm test` 50 项全部通过；本地浏览器交互检查 69 项全部通过（真实 Chromium 驱动 review 页面：43 项覆盖悬停/选中 overlay 不遮挡文本框、响应式缩放 1024/800 宽度、条形/折线/饼图/表格子目标批注、新 ops 批量修改与刷新、静态模式；26 项覆盖 bar 逐柱配色与导出 `c:dPt` 一致、pie 数据标签、`showValue`/`showPercent`/字号颜色、文本行距段距、自动刷新、`set_slide`/`move_element`、分类 `strRef` 规范化）；早前完整链路 E2E 21 项检查通过（脚本与截图在 `.test-backups/`）；OpenCode 日志确认本地路径插件成功 `loading plugin`（尚未做真实模型对话调用）。
 - Windows / macOS 的真实机器 E2E **尚未执行**；上述跨平台措施来自代码审查与平台分支实现，不应当视为已在 Windows 上验证。发布前建议在 Windows 上至少跑：`npm test`、`node bin/opencode-ppt.js build --base <目录>`、`node bin/opencode-ppt.js review` 打开浏览器点击批注、以及一次 `ppt_snapshot` 查看中文截图。
 
 ---
@@ -255,8 +271,8 @@ opencode-ppt --help
 - 只能从零生成（当前用 PptxGenJS 编译 spec）；**不支持打开并保留任意已有 `.pptx` 的结构**（PptxGenJS 本身不支持回读已有文件）。套用公司 `.pptx` 模板、基于模板占位符填充属于后续能力，可评估第二后端（如 python-pptx）。
 - `.pptx` 是 `deck.json` 的编译产物：如果在 PowerPoint 里直接手改 `out/deck.pptx`，下次 `ppt_apply`/`ppt_render` 会覆盖；请通过评审页或 `deck.json` 修改。
 - 截图是 spec 预览而非 PowerPoint 渲染，细节可能与最终版略有差异（见上）。
-- 图表类型目前限 `bar` / `line` / `pie`，单系列；复杂图表样式未覆盖。
-- 图片仅支持位置/尺寸/`alt`；不支持裁剪、圆角、边框、阴影、等比适配等样式，替换图片需要 `remove` + `add`；文本框不支持富文本（整块统一样式）、行距/字距/旋转；表格不支持合并单元格；矩形无圆角/阴影/渐变/旋转。
+- 图表类型目前限 `bar` / `line` / `pie`，单系列；不支持多系列、组合图、散点/面积图、`dataLabelPosition`、自定义数据标签格式；`showPercent` 与 `showCategoryName` 仅对饼图生效（受 PptxGenJS 限制）；预览中长分类标签会截断显示而导出保留完整文本。
+- 图片仅支持位置/尺寸/`alt`；不支持裁剪、圆角、边框、阴影、等比适配等样式，替换图片需要 `remove` + `add`；文本框不支持富文本（整块统一样式）、字距/旋转；表格不支持合并单元格；矩形无圆角/阴影/渐变/旋转。
 - 尚未实现 PowerPoint 原生批注（classic comments）写入/读取；批注队列以 `annotations.json` 为准。
 - 无实时协同/鉴权；评审服务仅本机使用。静态 `review.html` 是快照，离线新增批注需“下载批注 JSON”手动覆盖，推荐用本地评审服务自动写回。
 - `part` 使用 0-based 索引寻址，若后续 `set_data` 重排/删减了标签或行列，已有批注的索引会跟随当前数组位置，不保证仍指向批注时的同一数据点。
@@ -268,7 +284,7 @@ opencode-ppt --help
 ```bash
 npm install
 npm run build      # esbuild 打包 src/plugin.js -> dist/index.js，src/cli.js -> dist/cli.js
-npm test           # node --test，40 项单元/集成测试（含 PPTX XML 形状名校验、review server API、子目标 part 校验、新 ops、PNG 截图）
+npm test           # node --test，50 项单元/集成测试（含 PPTX XML/图表选项校验、分类 strRef 规范化、文本行距、review server API、子目标 part 校验、新 ops、PNG 截图）
 ```
 
 E2E 测试目录（本机）：`/home/zephyr/Projects/Agent/test/opencode-ppt-creator-test/`，当前只保留 `opencode.json`（本地绝对路径加载插件），可直接作为空白项目测试。此前生成的 `e2e.mjs`、`screenshots/`、`decks/main/out/` 已备份到本仓库 `.test-backups/opencode-ppt-creator-test-<日期>/`（已加入 `.gitignore`，内含 `BACKUP-NOTE.md` 恢复命令）；`e2e.mjs` 覆盖完整链路（工具 → PPTX → snapshot → 浏览器评审 → 静态回退 → CLI）。

@@ -142,6 +142,11 @@ export async function createReviewServer({ baseDir, deck = DEFAULT_DECK, host = 
       const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`)
       const pathname = url.pathname
 
+      if (req.method === "GET" && pathname === "/favicon.ico") {
+        res.writeHead(204, { "Cache-Control": "public, max-age=86400" })
+        res.end()
+        return
+      }
       if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
         const { spec } = await loadSpec(baseDir, deck)
         const { doc } = await loadAnnotations(baseDir, deck)

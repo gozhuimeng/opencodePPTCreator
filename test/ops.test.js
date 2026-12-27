@@ -153,3 +153,42 @@ test("set_data updates table rows and chart values, set_style can restyle charts
   assert.deepEqual(element(next, "s02.chart").labels, ["H1", "H2"])
   assert.equal(element(next, "s02.chart").seriesName, "营收")
 })
+
+test("set_slide changes background and notes without rebuilding slides; null resets background", () => {
+  const spec = makeBaseSpec()
+  const { spec: next } = applyOps(spec, [
+    { op: "set_slide", slide: "s01", background: "0F172A", notes: "深色封面" },
+    { op: "set_slide", slide: "s02", notes: "" },
+  ])
+  assert.equal(next.slides[0].background, "0F172A")
+  assert.equal(next.slides[0].notes, "深色封面")
+  assert.equal(next.slides[0].elements.length, 4) // elements/ids untouched
+  assert.equal(next.slides[1].notes, "")
+  assert.equal(spec.slides[0].background, undefined)
+
+  const reset = applyOps(next, [{ op: "set_slide", slide: "s01", background: null }]).spec
+  assert.equal("background" in reset.slides[0], false)
+  assert.equal(reset.slides[0].notes, "深色封面")
+
+  assert.throws(() => applyOps(spec, [{ op: "set_slide", slide: "s01" }]), /set_slide needs at least one of background, notes/)
+  assert.throws(() => applyOps(spec, [{ op: "set_slide", slide: "s01", notes: 5 }]), /notes must be a string/)
+  assert.throws(() => applyOps(spec, [{ op: "set_slide", slide: "s01", background: 123 }]), /background must be a color token\/hex string/)
+  assert.throws(() => applyOps(spec, [{ op: "set_slide", slide: "s99", background: "FFFFFF" }]), /slide "s99" not found/)
+})
+
+test("move_element reorders one element within its slide's layer stack", () => {
+  const spec = makeBaseSpec()
+  const beforeIds = spec.slides[1].elements.map((e) => e.id)
+  const { spec: next } = applyOps(spec, [
+    { op: "move_element", id: "s02.chart", index: 0 },
+    { op: "move_element", id: "s02.title", index: 5 },
+  ])
+  const ids = next.slides[1].elements.map((e) => e.id)
+  assert.equal(ids[0], "s02.chart")
+  assert.equal(ids[5], "s02.title")
+  assert.equal(ids.length, beforeIds.length)
+  assert.deepEqual([...ids].sort(), [...beforeIds].sort())
+  assert.equal(spec.slides[1].elements[0].id, beforeIds[0]) // input untouched
+  assert.throws(() => applyOps(spec, [{ op: "move_element", id: "s02.chart", index: 99 }]), /index must be an integer between 0 and 6/)
+  assert.throws(() => applyOps(spec, [{ op: "move_element", id: "s02.nope", index: 0 }]), /element "s02\.nope" not found/)
+})

@@ -5,6 +5,9 @@ export const SLIDE_W = 13.333
 export const SLIDE_H = 7.5
 
 export const DEFAULT_DECK = "main"
+export const PLUGIN_NAME = "@zephyr.m/opencode-ppt-creator"
+export const PLUGIN_ID = "opencode-ppt-creator"
+export const PLUGIN_VERSION = "0.0.1"
 export const DECKS_DIR = "decks"
 export const OUT_DIR = "out"
 export const PPTX_FILE = "deck.pptx"

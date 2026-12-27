@@ -66,6 +66,115 @@ test("renderSlideSvg covers pie and line charts plus missing images", async () =
   assert.ok(svg.includes("image not found"))
 })
 
+test("bar preview uses per-bar chartColors like the exported PPTX, single color stays single", async () => {
+  const dir = await makeTempDir()
+  const spec = makeBaseSpec()
+  const svg = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  const barFills = [...svg.matchAll(/<rect [^>]*fill="(#[0-9A-F]{6})" rx="1\.5"\/>/g)].map((m) => m[1])
+  assert.deepEqual(barFills, ["#2563EB", "#10B981", "#F59E0B", "#64748B"])
+
+  spec.slides[1].elements.find((e) => e.id === "s02.chart").chartColors = ["accent"]
+  const single = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  const singleFills = [...single.matchAll(/<rect [^>]*fill="(#[0-9A-F]{6})" rx="1\.5"\/>/g)].map((m) => m[1])
+  assert.deepEqual(singleFills, ["#2563EB", "#2563EB", "#2563EB", "#2563EB"])
+})
+
+test("bar and line previews respect showValue", async () => {
+  const dir = await makeTempDir()
+  const spec = makeBaseSpec()
+  const chart = spec.slides[1].elements.find((e) => e.id === "s02.chart")
+  const withLabels = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  assert.ok(withLabels.includes(">20<"))
+  chart.showValue = false
+  const hidden = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  assert.equal(hidden.includes(">20<"), false)
+  assert.ok(hidden.includes(">Q2<"))
+
+  chart.chartType = "line"
+  chart.showValue = true
+  const lineLabels = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  assert.ok(lineLabels.includes(">20<"))
+  assert.ok(lineLabels.includes("<polyline"))
+  chart.showValue = false
+  const lineHidden = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  assert.equal(lineHidden.includes(">20<"), false)
+  assert.ok(lineHidden.includes("<polyline"))
+})
+
+test("pie preview draws percent/value/category labels and respects legend/data label styling", async () => {
+  const dir = await makeTempDir()
+  const spec = makeBaseSpec()
+  const chart = spec.slides[1].elements.find((e) => e.id === "s02.chart")
+  Object.assign(chart, { chartType: "pie", labels: ["文本", "表格", "图表", "矩形"], values: [40, 25, 20, 15] })
+
+  const defaultSvg = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  for (const label of ["40%", "25%", "20%", "15%"]) assert.ok(defaultSvg.includes(`>${label}<`), `missing ${label}`)
+  assert.equal(defaultSvg.includes(">40<"), false)
+
+  chart.showPercent = false
+  chart.showValue = true
+  const valuesOnly = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  assert.ok(valuesOnly.includes(">40<"))
+  assert.equal(valuesOnly.includes(">40%<"), false)
+
+  // showValue:true without explicit showPercent shows only values (safe for older decks that set showValue on a pie).
+  delete chart.showPercent
+  const legacyValueOnly = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  assert.ok(legacyValueOnly.includes(">40<"))
+  assert.equal(legacyValueOnly.includes(">40%<"), false)
+  chart.showPercent = false
+
+  chart.showValue = false
+  chart.showCategoryName = false
+  const noLabels = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  assert.equal(noLabels.includes(">40<"), false)
+
+  chart.showCategoryName = true
+  chart.showSeriesName = true
+  chart.seriesName = "占比"
+  chart.legendFontSize = 18
+  chart.dataLabelFontSize = 14
+  chart.legendColor = "accent"
+  chart.dataLabelColor = "DC2626"
+  const styled = await renderSlideSvg({ spec, slide: spec.slides[1], deckDir: dir })
+  assert.ok(styled.includes(">占比 文本<"))
+  assert.ok(styled.includes('font-size="24"')) // legend 18pt * 4/3
+  assert.ok(styled.includes('font-size="18.67"')) // data label 14pt * 4/3
+  assert.ok(styled.includes('fill="#2563EB"'))
+  assert.ok(styled.includes('fill="#DC2626"'))
+})
+
+test("text preview honors lineSpacing / lineSpacingMultiple / paragraph spacing", async () => {
+  const dir = await makeTempDir()
+  const spec = makeBaseSpec()
+  spec.slides = [
+    {
+      id: "s01",
+      elements: [{ id: "t1", type: "text", x: 1, y: 1, w: 8, h: 4, fontSize: 16, text: ["第一行", "第二行"] }],
+    },
+  ]
+  const baseline = async () => {
+    const svg = await renderSlideSvg({ spec, slide: spec.slides[0], deckDir: dir })
+    const ys = [...svg.matchAll(/<text [^>]*y="([\d.]+)"[^>]*>(第一行|第二行)<\/text>/g)].map((m) => ({ text: m[2], y: Number(m[1]) }))
+    const first = ys.find((item) => item.text === "第一行")
+    const second = ys.find((item) => item.text === "第二行")
+    return second.y - first.y
+  }
+  const fontPx = 16 * (4 / 3)
+  assert.ok(Math.abs((await baseline()) - fontPx * 1.25) < 0.05)
+
+  spec.slides[0].elements[0].lineSpacing = 40
+  assert.ok(Math.abs((await baseline()) - 40 * (4 / 3)) < 0.05)
+  delete spec.slides[0].elements[0].lineSpacing
+
+  spec.slides[0].elements[0].lineSpacingMultiple = 2
+  assert.ok(Math.abs((await baseline()) - fontPx * 2) < 0.05)
+  delete spec.slides[0].elements[0].lineSpacingMultiple
+
+  spec.slides[0].elements[0].paraSpaceAfter = 20
+  assert.ok(Math.abs((await baseline()) - (fontPx * 1.25 + 20 * (4 / 3))) < 0.05)
+})
+
 test("snapshotSlide writes a valid PNG of the requested size and the tool returns its path", async () => {
   const baseDir = await makeTempDir()
   const tools = Object.fromEntries(createDeckTools({ baseDir }).map((tool) => [tool.name, tool]))

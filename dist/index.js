@@ -1,15 +1,14 @@
 // src/plugin.js
 import { Plugin } from "@opencode/plugin";
 
-// src/tools.js
-import path5 from "node:path";
-
 // src/constants.js
 var SPEC_VERSION = 1;
 var ANNOTATIONS_VERSION = 1;
 var SLIDE_W = 13.333;
 var SLIDE_H = 7.5;
 var DEFAULT_DECK = "main";
+var PLUGIN_ID = "opencode-ppt-creator";
+var PLUGIN_VERSION = "0.0.1";
 var DECKS_DIR = "decks";
 var OUT_DIR = "out";
 var PPTX_FILE = "deck.pptx";
@@ -33,6 +32,9 @@ var DEFAULT_THEME = Object.freeze({
 var CHART_PALETTE_TOKENS = ["accent", "accent2", "accent3", "muted"];
 var ANNOTATION_KINDS = ["change_request", "question", "note"];
 var ANNOTATION_STATUSES = ["open", "resolved"];
+
+// src/tools.js
+import path5 from "node:path";
 
 // src/errors.js
 var DeckError = class extends Error {
@@ -362,18 +364,46 @@ var CHART_TYPE_SET = new Set(CHART_TYPES);
 var ALIGN_SET = /* @__PURE__ */ new Set(["left", "center", "right"]);
 var VALIGN_SET = /* @__PURE__ */ new Set(["top", "middle", "bottom"]);
 var STYLE_KEYS = Object.freeze({
-  text: ["fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace"],
+  text: ["fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace", "lineSpacing", "lineSpacingMultiple", "paraSpaceBefore", "paraSpaceAfter"],
   rect: ["fill", "line", "lineWidth", "transparency"],
   table: ["fontSize", "color", "fill", "headerFill", "headerColor"],
-  chart: ["chartType", "seriesName", "showLegend", "showValue", "chartColors"],
+  chart: [
+    "chartType",
+    "seriesName",
+    "showLegend",
+    "showValue",
+    "showPercent",
+    "showCategoryName",
+    "showSeriesName",
+    "chartColors",
+    "legendFontSize",
+    "dataLabelFontSize",
+    "legendColor",
+    "dataLabelColor"
+  ],
   image: ["alt"]
 });
 var COMMON_ELEMENT_KEYS = ["id", "type", "role", "x", "y", "w", "h"];
 var TYPE_KEYS = {
-  text: ["text", "fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace"],
+  text: ["text", "fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace", "lineSpacing", "lineSpacingMultiple", "paraSpaceBefore", "paraSpaceAfter"],
   rect: ["fill", "line", "lineWidth", "transparency"],
   table: ["rows", "colW", "rowH", "fontSize", "color", "fill", "headerFill", "headerColor"],
-  chart: ["chartType", "labels", "values", "seriesName", "showLegend", "showValue", "chartColors"],
+  chart: [
+    "chartType",
+    "labels",
+    "values",
+    "seriesName",
+    "showLegend",
+    "showValue",
+    "showPercent",
+    "showCategoryName",
+    "showSeriesName",
+    "chartColors",
+    "legendFontSize",
+    "dataLabelFontSize",
+    "legendColor",
+    "dataLabelColor"
+  ],
   image: ["path", "data", "alt"]
 };
 var ALLOWED_ELEMENT_KEYS = Object.fromEntries(
@@ -531,6 +561,13 @@ function validateElement(el, path6, errors, theme, elementIds) {
     if (!textOk) errors.push(`${path6}.text${label}: must be a non-empty string or a non-empty array of non-empty strings`);
     checkNumberRange("fontSize", el.fontSize, 6, 144);
     checkNumberRange("margin", el.margin, 0, 1);
+    checkNumberRange("lineSpacing", el.lineSpacing, 1, 400);
+    checkNumberRange("lineSpacingMultiple", el.lineSpacingMultiple, 0.5, 5);
+    checkNumberRange("paraSpaceBefore", el.paraSpaceBefore, 0, 200);
+    checkNumberRange("paraSpaceAfter", el.paraSpaceAfter, 0, 200);
+    if (el.lineSpacing !== void 0 && el.lineSpacingMultiple !== void 0) {
+      errors.push(`${path6}${label}: use either lineSpacing (points) or lineSpacingMultiple (multiplier), not both`);
+    }
     checkColor("color", el.color);
     checkBool("bold", el.bold);
     checkBool("italic", el.italic);
@@ -549,7 +586,7 @@ function validateElement(el, path6, errors, theme, elementIds) {
   } else if (el.type === "table") {
     validateTable(el, path6, label, errors, theme, checkColor, checkNumberRange);
   } else if (el.type === "chart") {
-    validateChart(el, path6, label, errors, theme, checkColor, checkBool);
+    validateChart(el, path6, label, errors, theme, checkColor, checkBool, checkNumberRange);
   } else if (el.type === "image") {
     const hasPath = el.path !== void 0;
     const hasData = el.data !== void 0;
@@ -603,7 +640,7 @@ function validateTable(el, path6, label, errors, theme, checkColor, checkNumberR
   checkColor("headerFill", el.headerFill);
   checkColor("headerColor", el.headerColor);
 }
-function validateChart(el, path6, label, errors, theme, checkColor, checkBool) {
+function validateChart(el, path6, label, errors, theme, checkColor, checkBool, checkNumberRange) {
   if (!CHART_TYPE_SET.has(el.chartType)) errors.push(`${path6}.chartType${label}: must be one of ${CHART_TYPES.join(", ")}`);
   const labelsOk = Array.isArray(el.labels) && el.labels.length > 0 && el.labels.every((v) => typeof v === "string" || isFiniteNumber(v));
   const valuesOk = Array.isArray(el.values) && el.values.length > 0 && el.values.every(isFiniteNumber);
@@ -617,6 +654,13 @@ function validateChart(el, path6, label, errors, theme, checkColor, checkBool) {
   }
   checkBool("showLegend", el.showLegend);
   checkBool("showValue", el.showValue);
+  checkBool("showPercent", el.showPercent);
+  checkBool("showCategoryName", el.showCategoryName);
+  checkBool("showSeriesName", el.showSeriesName);
+  checkNumberRange("legendFontSize", el.legendFontSize, 6, 72);
+  checkNumberRange("dataLabelFontSize", el.dataLabelFontSize, 6, 72);
+  checkColor("legendColor", el.legendColor);
+  checkColor("dataLabelColor", el.dataLabelColor);
   if (el.chartColors !== void 0) {
     if (!Array.isArray(el.chartColors) || el.chartColors.length === 0 || el.chartColors.length > 8) {
       errors.push(`${path6}.chartColors${label}: must be an array of 1-8 colors`);
@@ -682,6 +726,10 @@ function applyOne(spec, op) {
       return opSetTableCell(spec, op);
     case "set_notes":
       return opSetNotes(spec, op);
+    case "set_slide":
+      return opSetSlide(spec, op);
+    case "move_element":
+      return opMoveElement(spec, op);
     case "set_theme":
       return opSetTheme(spec, op);
     case "add_slide":
@@ -692,7 +740,7 @@ function applyOne(spec, op) {
       return opMoveSlide(spec, op);
     default:
       throw new Error(
-        `unknown op; supported: add, remove, set_text, set_geometry, set_style, set_data, set_chart_point, set_table_cell, set_notes, set_theme, add_slide, remove_slide, move_slide`
+        `unknown op; supported: add, remove, set_text, set_geometry, set_style, set_data, set_chart_point, set_table_cell, set_notes, set_slide, move_element, set_theme, add_slide, remove_slide, move_slide`
       );
   }
 }
@@ -852,6 +900,33 @@ function opSetTableCell(spec, op) {
   element.rows[op.row][op.col] = op.text;
   return [element.id];
 }
+function opSetSlide(spec, op) {
+  const slide = findSlide(spec, op.slide);
+  const keys = ["background", "notes"].filter((key) => Object.prototype.hasOwnProperty.call(op, key));
+  if (keys.length === 0) throw new Error("set_slide needs at least one of background, notes");
+  if (Object.prototype.hasOwnProperty.call(op, "background")) {
+    if (op.background === null) delete slide.background;
+    else if (typeof op.background !== "string" || op.background.length === 0) {
+      throw new Error("background must be a color token/hex string, or null to reset to the theme background");
+    } else slide.background = op.background;
+  }
+  if (Object.prototype.hasOwnProperty.call(op, "notes")) {
+    if (typeof op.notes !== "string") throw new Error("notes must be a string");
+    slide.notes = op.notes;
+  }
+  return [slide.id];
+}
+function opMoveElement(spec, op) {
+  const { slide, element } = findElement(spec, op.id);
+  const count = slide.elements.length;
+  if (!Number.isInteger(op.index) || op.index < 0 || op.index >= count) {
+    throw new Error(`index must be an integer between 0 and ${count - 1} (0 = bottom layer, ${count - 1} = top layer)`);
+  }
+  if (slide.elements.indexOf(element) === op.index) return [element.id];
+  slide.elements = slide.elements.filter((e) => e.id !== element.id);
+  slide.elements.splice(op.index, 0, element);
+  return [element.id];
+}
 function opSetNotes(spec, op) {
   const slide = findSlide(spec, op.slide);
   if (typeof op.notes !== "string") throw new Error("notes must be a string");
@@ -919,6 +994,7 @@ import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
 import PptxGenJS from "pptxgenjs";
+import JSZip from "jszip";
 async function compilePptx({ spec, deckDir, outPath }) {
   const normalized = normalizeSpec(spec);
   assertValidSpec(normalized);
@@ -941,10 +1017,31 @@ async function compilePptx({ spec, deckDir, outPath }) {
   }
   await fs.mkdir(path.dirname(outPath), { recursive: true });
   await pptx.writeFile({ fileName: outPath });
+  await normalizeChartCategoryRefs(outPath);
   return { outPath, slideCount: normalized.slides.length, elementCount };
 }
 function baseProps(element) {
   return { x: element.x, y: element.y, w: element.w, h: element.h, objectName: element.id };
+}
+var MULTI_LEVEL_CAT_RE = /<c:multiLvlStrRef>\s*<c:f>([\s\S]*?)<\/c:f>\s*<c:multiLvlStrCache>\s*<c:ptCount val="(\d+)"\s*\/>\s*<c:lvl>([\s\S]*?)<\/c:lvl>\s*<\/c:multiLvlStrCache>\s*<\/c:multiLvlStrRef>/g;
+async function normalizeChartCategoryRefs(pptxPath) {
+  const zip = await JSZip.loadAsync(await fs.readFile(pptxPath));
+  const chartFiles = Object.keys(zip.files).filter((name) => /^ppt\/charts\/chart\d+\.xml$/.test(name));
+  let changed = false;
+  for (const file of chartFiles) {
+    const xml2 = await zip.file(file).async("string");
+    const next = xml2.replace(
+      MULTI_LEVEL_CAT_RE,
+      (_match, formula, count, points) => `<c:strRef><c:f>${formula}</c:f><c:strCache><c:ptCount val="${count}"/>${points}</c:strCache></c:strRef>`
+    );
+    if (next !== xml2) {
+      zip.file(file, next);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  await fs.writeFile(pptxPath, buffer);
 }
 function compileElement({ pptx, slide, element, theme, deckDir }) {
   switch (element.type) {
@@ -990,9 +1087,14 @@ function compileText({ slide, element, theme }) {
     align: element.align ?? "left",
     valign: element.valign ?? "top",
     margin: element.margin ?? 0.04,
-    fit: "shrink",
-    paraSpaceAfterPt: useBullets ? 10 : 0
+    fit: "shrink"
   };
+  if (element.lineSpacing !== void 0) options.lineSpacing = element.lineSpacing;
+  else if (element.lineSpacingMultiple !== void 0) options.lineSpacingMultiple = element.lineSpacingMultiple;
+  const paraSpaceBefore = element.paraSpaceBefore ?? 0;
+  const paraSpaceAfter = element.paraSpaceAfter ?? (useBullets ? 10 : 0);
+  if (paraSpaceBefore > 0) options.paraSpaceBefore = paraSpaceBefore;
+  if (paraSpaceAfter > 0) options.paraSpaceAfter = paraSpaceAfter;
   if (element.underline === true) options.underline = { style: "sng" };
   slide.addText(runs, options);
 }
@@ -1030,22 +1132,28 @@ function compileChart({ pptx, slide, element, theme }) {
   const data = [{ name: element.seriesName ?? element.id, labels: element.labels.map(String), values: element.values }];
   const palette = (element.chartColors ?? CHART_PALETTE_TOKENS).map((token) => resolveColor(token, theme));
   const isPie = element.chartType === "pie";
+  const showValue = isPie ? element.showValue === true : element.showValue ?? true;
+  const showPercent = isPie ? element.showPercent ?? (element.showValue === true ? false : true) : false;
   const options = {
     ...baseProps(element),
     chartColors: palette,
     showTitle: false,
     showLegend: element.showLegend ?? isPie,
-    showValue: isPie ? false : element.showValue ?? true,
-    dataLabelColor: resolveColor("fg", theme),
-    dataLabelFontSize: 10,
+    showValue,
+    showSerName: element.showSeriesName === true,
+    dataLabelColor: resolveColor(element.dataLabelColor ?? "fg", theme),
+    dataLabelFontSize: element.dataLabelFontSize ?? 10,
     catAxisLabelColor: resolveColor("muted", theme),
     valAxisLabelColor: resolveColor("muted", theme),
     valGridLine: { style: "none" },
     catGridLine: { style: "none" },
-    legendColor: resolveColor("fg", theme),
-    legendFontSize: 10
+    legendColor: resolveColor(element.legendColor ?? "fg", theme),
+    legendFontSize: element.legendFontSize ?? 10
   };
-  if (isPie) options.showPercent = true;
+  if (isPie) {
+    options.showPercent = showPercent;
+    options.showLabel = element.showCategoryName === true;
+  }
   slide.addChart(chartType, data, options);
 }
 function compileImage({ slide, element, theme, deckDir }) {
@@ -1083,7 +1191,9 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     filter: "open",
     nodes: {},
     partNodes: {},
-    localSeq: 0
+    localSeq: 0,
+    fingerprint: "",
+    polling: false
   };
 
   function $(sel) { return document.querySelector(sel); }
@@ -1233,8 +1343,13 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     node.style.justifyContent = element.valign === "middle" ? "center" : element.valign === "bottom" ? "flex-end" : "flex-start";
     node.style.padding = ((element.margin === undefined ? 0.04 : element.margin) * PX_PER_IN) + "px";
     var lines = Array.isArray(element.text) ? element.text : [element.text];
-    lines.forEach(function (line) {
+    var fontPx = (element.fontSize || 16) * PT_TO_PX;
+    if (element.lineSpacing !== undefined) node.style.lineHeight = (element.lineSpacing * PT_TO_PX).toFixed(1) + "px";
+    else if (element.lineSpacingMultiple !== undefined) node.style.lineHeight = (fontPx * element.lineSpacingMultiple).toFixed(1) + "px";
+    var paraGapPx = ((element.paraSpaceBefore || 0) + (element.paraSpaceAfter === undefined ? (element.bullet ? 10 : 0) : element.paraSpaceAfter)) * PT_TO_PX;
+    lines.forEach(function (line, index) {
       var row = el("div", "text-line");
+      if (index > 0 && paraGapPx > 0) row.style.marginTop = paraGapPx.toFixed(1) + "px";
       if (element.bullet) {
         row.className += " bullet";
         row.textContent = "• " + line;
@@ -1291,15 +1406,34 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     var labels = (element.labels || []).map(String);
     var textColor = resolveColor("fg", theme);
     var mutedColor = resolveColor("muted", theme);
+    var dataLabelFontPx = (element.dataLabelFontSize === undefined ? 10 : element.dataLabelFontSize) * PT_TO_PX;
+    var legendFontPx = (element.legendFontSize === undefined ? 10 : element.legendFontSize) * PT_TO_PX;
+    var dataLabelColor = resolveColor(element.dataLabelColor || "fg", theme);
+    var legendColor = resolveColor(element.legendColor || "fg", theme);
+    var showPointLabels = element.showValue !== false;
     var svgNS = "http://www.w3.org/2000/svg";
 
     if (element.chartType === "pie") {
       var total = values.reduce(function (a, b) { return a + Math.max(0, b); }, 0) || 1;
       var showLegend = element.showLegend !== false;
+      var pieShowValue = element.showValue === true;
+      var pieShowPercent = element.showPercent !== undefined ? element.showPercent === true : element.showValue !== true;
+      var pieShowCategory = element.showCategoryName === true;
+      var pieShowSeries = element.showSeriesName === true && !!element.seriesName;
+      var pieLabelText = function (value, index) {
+        var pieces = [];
+        if (pieShowSeries) pieces.push(String(element.seriesName));
+        if (pieShowCategory) pieces.push(labels[index] === undefined ? "" : labels[index]);
+        if (pieShowValue) pieces.push(String(value));
+        if (pieShowPercent) pieces.push(Math.round((Math.max(0, value) / total) * 100) + "%");
+        return pieces.filter(function (piece) { return piece !== ""; }).join(" ");
+      };
       var wrap = el("div", "chart-pie" + (showLegend ? "" : " no-legend"));
+      var pieWrap = el("div", "pie-wrap");
       var svg = document.createElementNS(svgNS, "svg");
       svg.setAttribute("viewBox", "0 0 100 100");
       svg.setAttribute("class", "pie-svg");
+      var labelSpecs = [];
       if (values.length === 1) {
         var circle = document.createElementNS(svgNS, "circle");
         circle.setAttribute("cx", "50");
@@ -1310,6 +1444,8 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
         circle.setAttribute("vector-effect", "non-scaling-stroke");
         markPart(circle, element, "value:0");
         svg.appendChild(circle);
+        var onlyLabel = pieLabelText(values[0], 0);
+        if (onlyLabel) labelSpecs.push({ x: 50, y: 50, text: onlyLabel });
       } else {
         var angle = -Math.PI / 2;
         values.forEach(function (value, i) {
@@ -1328,17 +1464,40 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
           path.setAttribute("vector-effect", "non-scaling-stroke");
           markPart(path, element, "value:" + i);
           svg.appendChild(path);
+          var label = pieLabelText(value, i);
+          if (label) {
+            var mid = a0 + slice / 2;
+            labelSpecs.push({ x: 50 + 46 * 0.62 * Math.cos(mid), y: 50 + 46 * 0.62 * Math.sin(mid), text: label });
+          }
           angle = a1;
         });
       }
-      wrap.appendChild(svg);
+      pieWrap.appendChild(svg);
+      if (labelSpecs.length > 0) {
+        var labelsLayer = el("div", "pie-dlabels");
+        labelSpecs.forEach(function (spec) {
+          var lab = el("span", "pie-dlabel", spec.text);
+          lab.style.left = spec.x.toFixed(2) + "%";
+          lab.style.top = spec.y.toFixed(2) + "%";
+          lab.style.fontSize = dataLabelFontPx.toFixed(1) + "px";
+          lab.style.color = dataLabelColor;
+          labelsLayer.appendChild(lab);
+        });
+        pieWrap.appendChild(labelsLayer);
+      }
+      wrap.appendChild(pieWrap);
       if (showLegend) {
         var legend = el("div", "pie-legend");
-        legend.style.color = textColor;
+        legend.style.color = legendColor;
+        legend.style.fontSize = legendFontPx.toFixed(1) + "px";
+        legend.style.gap = Math.max(4, legendFontPx * 0.35).toFixed(1) + "px";
+        var swatchSize = Math.max(8, Math.min(16, legendFontPx * 0.8));
         labels.forEach(function (label, i) {
           var item = el("div", "legend-item");
           var sw = el("span", "legend-swatch");
           sw.style.background = palette[i % palette.length];
+          sw.style.width = swatchSize.toFixed(1) + "px";
+          sw.style.height = swatchSize.toFixed(1) + "px";
           item.appendChild(sw);
           item.appendChild(el("span", "legend-text", label));
           markPart(item, element, "label:" + i);
@@ -1387,11 +1546,14 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
         var hit = el("span", "line-hit");
         var dot = el("span", "line-dot");
         dot.style.background = palette[0];
-        var valueSpan = el("span", "line-val", p.value);
-        valueSpan.style.color = mutedColor;
         point.appendChild(hit);
         point.appendChild(dot);
-        point.appendChild(valueSpan);
+        if (showPointLabels) {
+          var valueSpan = el("span", "line-val", p.value);
+          valueSpan.style.color = dataLabelColor;
+          valueSpan.style.fontSize = dataLabelFontPx.toFixed(1) + "px";
+          point.appendChild(valueSpan);
+        }
         markPart(point, element, "value:" + i);
         plot.appendChild(point);
       });
@@ -1410,21 +1572,25 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
 
     var bars = el("div", "chart-bars");
     var maxV = Math.max.apply(null, values.concat([0.0001]));
+    var reservePx = showPointLabels ? 36 : 18;
     values.forEach(function (value, i) {
       var col = el("div", "bar-col");
-      var val = el("div", "bar-val", value);
-      val.style.color = mutedColor;
-      markPart(val, element, "value:" + i);
+      if (showPointLabels) {
+        var val = el("div", "bar-val", value);
+        val.style.color = dataLabelColor;
+        val.style.fontSize = dataLabelFontPx.toFixed(1) + "px";
+        markPart(val, element, "value:" + i);
+        col.appendChild(val);
+      }
       var bar = el("div", "bar");
       var h = Math.max(4, (value / maxV) * 100);
-      bar.style.height = "calc(" + h.toFixed(1) + "% - 36px)";
-      bar.style.background = palette[0];
+      bar.style.height = "calc(" + h.toFixed(1) + "% - " + reservePx + "px)";
+      // PptxGenJS colors single-series bars point-by-point from chartColors (dPt per bar).
+      bar.style.background = palette[i % palette.length];
       markPart(bar, element, "value:" + i);
       var cat = el("div", "bar-cat", labels[i] === undefined ? "" : labels[i]);
-      cat.style.color = textColor;
-      cat.style.opacity = "0.75";
+      cat.style.color = mutedColor;
       markPart(cat, element, "label:" + i);
-      col.appendChild(val);
       col.appendChild(bar);
       col.appendChild(cat);
       bars.appendChild(col);
@@ -1824,6 +1990,7 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
       if (state.served) {
         var resp = await api("/api/annotations/add", payload);
         state.annotations = resp.annotations || [];
+        syncFingerprint();
       } else {
         state.localSeq += 1;
         state.annotations.push({
@@ -1854,6 +2021,7 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
       if (state.served) {
         var resp = await api("/api/annotations/resolve", { id: id });
         state.annotations = resp.annotations || [];
+        syncFingerprint();
       } else {
         state.annotations.forEach(function (a) {
           if (a.id === id) {
@@ -1883,25 +2051,61 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
-  async function refreshFromServer() {
-    if (!state.served) { window.location.reload(); return; }
+  function stateFingerprint(spec, annotations) {
+    return JSON.stringify({ spec: spec, annotations: annotations });
+  }
+  function syncFingerprint() {
+    state.fingerprint = stateFingerprint(state.spec, state.annotations);
+  }
+  function applyRemoteState(resp) {
+    state.spec = resp.spec;
+    state.annotations = (resp.annotations && resp.annotations.annotations) || [];
+    if (!state.selected || !locateElement(state.selected)) {
+      state.selected = null;
+      state.selectedPart = null;
+    } else if (state.selectedPart && !partExists(findElement(state.selected), state.selectedPart)) {
+      state.selectedPart = null;
+    }
+    if (!state.selected && state.selectedSlide && !slideById(state.selectedSlide)) state.selectedSlide = null;
+    syncFingerprint();
+  }
+
+  async function checkForUpdates(manual) {
+    if (!state.served) {
+      if (manual) window.location.reload();
+      return false;
+    }
+    if (state.polling) return false;
+    state.polling = true;
     try {
       var resp = await api("/api/state");
-      state.spec = resp.spec;
-      state.annotations = (resp.annotations && resp.annotations.annotations) || [];
-      if (!state.selected || !locateElement(state.selected)) {
-        state.selected = null;
-        state.selectedPart = null;
-      } else if (state.selectedPart && !partExists(findElement(state.selected), state.selectedPart)) {
-        state.selectedPart = null;
+      if (!resp || !resp.spec) return false;
+      var incomingAnnotations = (resp.annotations && resp.annotations.annotations) || [];
+      var incomingFingerprint = stateFingerprint(resp.spec, incomingAnnotations);
+      var changed = incomingFingerprint !== state.fingerprint;
+      if (changed) {
+        applyRemoteState({ spec: resp.spec, annotations: resp.annotations });
+        renderSlides();
+        renderSidebar();
+        setAnnotationFilter(state.filter);
       }
-      if (!state.selected && state.selectedSlide && !slideById(state.selectedSlide)) state.selectedSlide = null;
-      renderSlides();
-      renderSidebar();
-      showMessage("已刷新。", false);
+      if (manual) showMessage(changed ? "已刷新，内容已更新。" : "已是最新内容。", false);
+      return changed;
     } catch (error) {
-      showMessage("刷新失败：" + error.message, true);
+      if (manual) showMessage("刷新失败：" + error.message, true);
+      return false;
+    } finally {
+      state.polling = false;
     }
+  }
+
+  async function refreshFromServer() {
+    await checkForUpdates(true);
+  }
+
+  async function pollForUpdates() {
+    if (!state.served || document.hidden) return;
+    await checkForUpdates(false);
   }
 
   function applyScale() {
@@ -1954,6 +2158,7 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
           state.spec = resp.spec;
           state.annotations = (resp.annotations && resp.annotations.annotations) || [];
           state.assetBase = "/assets/";
+          syncFingerprint();
         }
       } catch (e) {
         state.served = false;
@@ -1971,6 +2176,13 @@ var REVIEW_CLIENT_SCRIPT = String.raw`
     renderSidebar();
     setAnnotationFilter("open");
     setupResizeHandling();
+    if (state.served) {
+      window.setInterval(pollForUpdates, 2500);
+      window.addEventListener("focus", pollForUpdates);
+      document.addEventListener("visibilitychange", function () {
+        if (!document.hidden) pollForUpdates();
+      });
+    }
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
@@ -2083,8 +2295,11 @@ button { font-family: inherit; }
 .chart-labels span.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); color: #1d4ed8; }
 .chart-labels span.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c; }
 .chart-pie { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 10px; }
-.pie-svg { height: 88%; aspect-ratio: 1 / 1; flex: 0 0 auto; max-width: 58%; overflow: visible; filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.16)); }
-.chart-pie.no-legend .pie-svg { max-width: 100%; }
+.pie-wrap { position: relative; height: 88%; aspect-ratio: 1 / 1; flex: 0 0 auto; max-width: 58%; }
+.chart-pie.no-legend .pie-wrap { max-width: 100%; }
+.pie-svg { width: 100%; height: 100%; display: block; overflow: visible; filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.16)); }
+.pie-dlabels { position: absolute; inset: 0; pointer-events: none; }
+.pie-dlabel { position: absolute; transform: translate(-50%, -50%); white-space: nowrap; line-height: 1.1; text-align: center; }
 .pie-svg path.part:hover { stroke: #2563eb; stroke-opacity: 0.95; stroke-width: 2.4px; }
 .pie-svg path.part-selected { stroke: #f97316; stroke-opacity: 1; stroke-width: 3.6px; }
 .pie-svg circle.part-selected { stroke: #f97316; stroke-width: 3.6px; }
@@ -2179,6 +2394,7 @@ function generateReviewHtml(spec, annotationsDoc, { assetBase = "../" } = {}) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>${escapeHtml(title)}</title>
 <style>${STYLES}</style>
 </head>
@@ -2619,14 +2835,14 @@ function renderTextElement(element, theme, defs, resolveFont) {
   const bullet = element.bullet === true;
   const contentW = Math.max(1, w - 2 * margin);
   const contentH = Math.max(1, h - 2 * margin);
-  const lineHeight = fontPx * 1.25;
-  const paraGap = bullet ? 10 * PT_PX : 0;
+  const lineHeight = element.lineSpacing !== void 0 ? element.lineSpacing * PT_PX : element.lineSpacingMultiple !== void 0 ? fontPx * element.lineSpacingMultiple : fontPx * 1.25;
+  const paraGap = ((element.paraSpaceBefore ?? 0) + (element.paraSpaceAfter ?? (bullet ? 10 : 0))) * PT_PX;
   const bulletIndent = bullet ? fontPx * 1 : 0;
   const lines = Array.isArray(element.text) ? element.text : [element.text];
   const arranged = [];
   let cursor = 0;
   lines.forEach((sourceLine, index) => {
-    if (index > 0 && bullet) cursor += paraGap;
+    if (index > 0 && paraGap > 0) cursor += paraGap;
     const usable = bullet ? contentW - bulletIndent : contentW;
     const wrapped = wrapText(sourceLine, fontPx, usable, bold);
     wrapped.forEach((text, lineIndex) => {
@@ -2752,7 +2968,10 @@ function renderChartElement(element, theme, defs, resolveFont) {
   const values = element.values;
   const font = resolveFont ? resolveFont({}) : fontStack(theme, {});
   const axisColor = textColor(theme, "muted");
-  const valueColor = textColor(theme, "fg");
+  const dataLabelColor = textColor(theme, element.dataLabelColor ?? "fg");
+  const dataLabelFontPx = (element.dataLabelFontSize ?? 10) * PT_PX;
+  const legendFontPx = (element.legendFontSize ?? 10) * PT_PX;
+  const legendTextColor = resolveColor(element.legendColor ?? "fg", theme);
   const border = `#${resolveColor(theme.border ? "border" : "muted", theme)}`;
   const clipId = `clip-${safeId(element.id)}`;
   defs.push(clipDef(clipId, x, y, w, h));
@@ -2765,10 +2984,25 @@ function renderChartElement(element, theme, defs, resolveFont) {
     const radius = Math.max(4, Math.min(pieBoxW, h) * 0.44);
     const cx = x + pieBoxW / 2;
     const cy = y + h / 2;
+    const showValue2 = element.showValue === true;
+    const showPercent = element.showPercent !== void 0 ? element.showPercent === true : element.showValue !== true;
+    const showCategory = element.showCategoryName === true;
+    const showSeries = element.showSeriesName === true && typeof element.seriesName === "string" && element.seriesName.length > 0;
+    const dataLabels = [];
+    const makeLabel = (value, index) => {
+      const pieces = [];
+      if (showSeries) pieces.push(element.seriesName);
+      if (showCategory) pieces.push(labels[index] ?? "");
+      if (showValue2) pieces.push(String(value));
+      if (showPercent && total > 0) pieces.push(`${Math.round(Math.max(0, value) / total * 100)}%`);
+      return pieces.filter((piece) => piece !== "").join(" ");
+    };
     if (total <= 0) {
       parts.push(textLineSvg({ text: "no data", x: cx, y: cy, fontPx: 14, fill: axisColor, anchor: "middle", font }));
     } else if (values.length === 1) {
       parts.push(`<circle cx="${num(cx)}" cy="${num(cy)}" r="${num(radius)}" fill="${palette[0]}"/>`);
+      const label = makeLabel(values[0], 0);
+      if (label) dataLabels.push({ x: cx, y: cy + dataLabelFontPx * 0.35, text: label });
     } else {
       let angle = -Math.PI / 2;
       values.forEach((value, i) => {
@@ -2784,12 +3018,23 @@ function renderChartElement(element, theme, defs, resolveFont) {
         parts.push(
           `<path d="M ${num(cx)} ${num(cy)} L ${num(x0)} ${num(y0)} A ${num(radius)} ${num(radius)} 0 ${large} 1 ${num(x1)} ${num(y1)} Z" fill="${palette[i % palette.length]}" stroke="${num(1)}" stroke-opacity="0.35"/>`
         );
+        const label = makeLabel(value, i);
+        if (label) {
+          const mid = a0 + slice / 2;
+          dataLabels.push({
+            x: cx + radius * 0.62 * Math.cos(mid),
+            y: cy + radius * 0.62 * Math.sin(mid) + dataLabelFontPx * 0.35,
+            text: label
+          });
+        }
         angle = a1;
       });
     }
+    for (const label of dataLabels) {
+      parts.push(textLineSvg({ text: label.text, x: label.x, y: label.y, fontPx: dataLabelFontPx, fill: dataLabelColor, anchor: "middle", font }));
+    }
     if (showLegend) {
-      const legendColor = resolveColor("fg", theme);
-      parts.push(chartLegend(labels, palette, { x: x + pieBoxW + 8, cy: y + h / 2, textColor: legendColor }, 12, font));
+      parts.push(chartLegend(labels, palette, { x: x + pieBoxW + 8, cy: y + h / 2, textColor: legendTextColor }, legendFontPx, font));
     }
     return `<g clip-path="url(#${clipId})">${parts.join("")}</g>`;
   }
@@ -2803,8 +3048,10 @@ function renderChartElement(element, theme, defs, resolveFont) {
   const plotW = Math.max(1, plotRight - plotX);
   const plotH = Math.max(1, plotBottom - plotTop);
   const labelFont = Math.max(10, Math.min(13, h * 0.085));
+  const valueColor = dataLabelColor;
   parts.push(`<line x1="${num(plotX)}" y1="${num(plotBottom)}" x2="${num(plotRight)}" y2="${num(plotBottom)}" stroke="${border}" stroke-width="1"/>`);
   const labelY = plotBottom + labelFont + 4;
+  const showValue = element.showValue ?? true;
   if (element.chartType === "line") {
     const min = Math.min(...values);
     const max = Math.max(...values);
@@ -2819,8 +3066,20 @@ function renderChartElement(element, theme, defs, resolveFont) {
     parts.push(`<polyline points="${poly}" fill="none" stroke="${palette[0]}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`);
     points.forEach((p, i) => {
       parts.push(`<circle cx="${num(p.px)}" cy="${num(p.py)}" r="3.2" fill="${palette[0]}"/>`);
-      const short = String(p.value).length > 7 ? String(p.value).slice(0, 6) + "\u2026" : String(p.value);
-      parts.push(textLineSvg({ text: short, x: p.px, y: Math.max(y + labelFont, p.py - 8), fontPx: labelFont, fill: valueColor, anchor: "middle", font }));
+      if (showValue) {
+        const short = String(p.value).length > 7 ? String(p.value).slice(0, 6) + "\u2026" : String(p.value);
+        parts.push(
+          textLineSvg({
+            text: short,
+            x: p.px,
+            y: Math.max(y + dataLabelFontPx, p.py - dataLabelFontPx * 0.65),
+            fontPx: dataLabelFontPx,
+            fill: valueColor,
+            anchor: "middle",
+            font
+          })
+        );
+      }
       const label = labels[i] ?? "";
       parts.push(textLineSvg({ text: label.length > 10 ? label.slice(0, 9) + "\u2026" : label, x: p.px, y: labelY, fontPx: labelFont, fill: axisColor, anchor: "middle", font }));
     });
@@ -2834,9 +3093,21 @@ function renderChartElement(element, theme, defs, resolveFont) {
     const height = Math.max(1, Math.max(0, value) / scaleMax * plotH);
     const barX = plotX + slotW * i + (slotW - barW) / 2;
     const barY = plotBottom - height;
-    parts.push(`<rect x="${num(barX)}" y="${num(barY)}" width="${num(barW)}" height="${num(height)}" fill="${palette[0]}" rx="1.5"/>`);
-    const short = String(value).length > 7 ? String(value).slice(0, 6) + "\u2026" : String(value);
-    parts.push(textLineSvg({ text: short, x: barX + barW / 2, y: Math.max(y + labelFont, barY - 5), fontPx: labelFont, fill: valueColor, anchor: "middle", font }));
+    parts.push(`<rect x="${num(barX)}" y="${num(barY)}" width="${num(barW)}" height="${num(height)}" fill="${palette[i % palette.length]}" rx="1.5"/>`);
+    if (showValue) {
+      const short = String(value).length > 7 ? String(value).slice(0, 6) + "\u2026" : String(value);
+      parts.push(
+        textLineSvg({
+          text: short,
+          x: barX + barW / 2,
+          y: Math.max(y + dataLabelFontPx, barY - dataLabelFontPx * 0.35),
+          fontPx: dataLabelFontPx,
+          fill: valueColor,
+          anchor: "middle",
+          font
+        })
+      );
+    }
     const label = labels[i] ?? "";
     parts.push(textLineSvg({ text: label.length > 10 ? label.slice(0, 9) + "\u2026" : label, x: plotX + slotW * i + slotW / 2, y: labelY, fontPx: labelFont, fill: axisColor, anchor: "middle", font }));
   });
@@ -3022,21 +3293,23 @@ function createDeckTools({ baseDir }) {
     description: `Apply a BATCH of edits to deck.json in ONE call. Ops are validated and applied atomically; if any op is invalid nothing is written and the error identifies ops[i]. On success out/deck.pptx (editable native shapes, each named by its element id) and out/review.html are rebuilt automatically. Use dryRun=true to validate without writing. Coordinates are inches on a 16:9 slide (13.333 x 7.5, origin top-left). Any color is "RRGGBB" hex or a theme token (bg, fg, muted, accent, accent2, accent3, card, border; run ppt_inspect to see values). Element ids must be unique across the deck. Layer order = array order in elements: put background rects before the text/shapes that should appear on top.",
 
 Element fields (all need id, type, x, y, w, h; optional role):
-- text: text (string OR array of strings = separate paragraphs), fontSize? (default 16, 6-144), bold?, italic?, underline?, color? (default "fg"), align? "left"|"center"|"right", valign? "top"|"middle"|"bottom", bullet? (true = each array item prefixed with a bullet), margin?, fontFace?
+- text: text (string OR array of strings = separate paragraphs), fontSize? (default 16, 6-144), bold?, italic?, underline?, color? (default "fg"), align? "left"|"center"|"right", valign? "top"|"middle"|"bottom", bullet? (true = each array item prefixed with a bullet), margin?, fontFace?, lineSpacing? (exact line height in points, 1-400), lineSpacingMultiple? (line-height multiplier 0.5-5, cannot combine with lineSpacing), paraSpaceBefore? / paraSpaceAfter? (paragraph spacing in points, 0-200; default paraSpaceAfter = 10 when bullet=true, else 0)
 - rect: fill? (default "card"), line?, lineWidth?, transparency? (0-100)
 - table: rows (array of rows, first row is the header; cells strings/numbers), colW? (number[] summing to about w), rowH? (number or number[]), fontSize?, color?, fill?, headerFill? (default "accent"), headerColor? (default "bg")
-- chart: chartType "bar"|"line"|"pie", labels (string[]), values (number[], same length as labels), seriesName?, showLegend?, showValue?, chartColors? (color[], default accent/accent2/accent3/muted)
+- chart: chartType "bar"|"line"|"pie", labels (string[]), values (number[], same length as labels), seriesName?, showLegend? (default true for pie, false otherwise), showValue? (bar/line default true; pie default false), showPercent? (pie only, default true; if showValue=true is set and showPercent is omitted, defaults to false so labels show values instead of duplicates), showCategoryName? (pie only, default false), showSeriesName? (default false), chartColors? (color[], default accent/accent2/accent3/muted; single-series bar colors each bar in order, line uses the first color, pie colors each slice), legendFontSize? / dataLabelFontSize? (points, default 10), legendColor? / dataLabelColor? (default "fg")
 - image: path (relative to the deck dir, forward slashes, e.g. "assets/pic.png") OR data ("data:image/png;base64,..."), alt?
 
 Ops:
 - add { slide, element: <full element> }  |  remove { id }
 - set_text { id, text }  (text accepts string or string array)
 - set_geometry { id, x?, y?, w?, h? }  (inches)
-- set_style { id | ids: [...] | selector: { slide?, type?, role? }, set: {...} }  (selector updates EVERY matching element at once, e.g. all role="kpi"; allowed set keys by type: text=fontSize,bold,italic,underline,color,align,valign,bullet,margin,fontFace; rect=fill,line,lineWidth,transparency; table=fontSize,color,fill,headerFill,headerColor; chart=chartType,seriesName,showLegend,showValue,chartColors; image=alt)
+- set_style { id | ids: [...] | selector: { slide?, type?, role? }, set: {...} }  (selector updates EVERY matching element at once, e.g. all role="kpi"; allowed set keys by type: text=fontSize,bold,italic,underline,color,align,valign,bullet,margin,fontFace,lineSpacing,lineSpacingMultiple,paraSpaceBefore,paraSpaceAfter; rect=fill,line,lineWidth,transparency; table=fontSize,color,fill,headerFill,headerColor; chart=chartType,seriesName,showLegend,showValue,showPercent,showCategoryName,showSeriesName,chartColors,legendFontSize,dataLabelFontSize,legendColor,dataLabelColor; image=alt)
 - set_data { id, rows?|colW?|rowH? (table); labels?|values?|seriesName? (chart) }
 - set_chart_point { id (chart), index (0-based), value?, label? }  (change ONE data point's value and/or category label; use this for annotations whose part is "value:<index>" or "label:<index>", e.g. part "value:1" -> index 1)
 - set_table_cell { id (table), row, col, text }  (change ONE cell, 0-based; header row is 0; use for annotations whose part is "cell:<row>,<col>")
-- set_notes { slide, notes }  |  set_theme { set: { token: "RRGGBB" | font: "Font Name" } }  (changes every reference to that token)
+- set_notes { slide, notes }  |  set_slide { slide, background?, notes? }  (background is a color token/hex, or null to reset to the theme background; notes is a string; changes page properties without rebuilding elements/annotations)
+- move_element { id, index }  (0-based final layer index inside its slide's elements array; 0 = bottom, last = top)
+- set_theme { set: { token: "RRGGBB" | font: "Font Name" } }  (changes every reference to that token)
 - add_slide { slide: { id, elements?, notes?, background? }, index? }  |  remove_slide { slide }  |  move_slide { slide, index }  (index is 0-based final position)
 Returns applied count, changed ids, output paths and remainingOpenAnnotations. Put every edit you can into ONE call (e.g. resolve all open annotated change requests together).`,
     input: {
@@ -3236,7 +3509,7 @@ Developer change requests from the review page appear as open change_requests. T
 }
 
 // src/plugin.js
-function createDeckPluginSetup({ createTools = createDeckTools } = {}) {
+function createDeckPluginSetup({ createTools = createDeckTools, logger = console } = {}) {
   return async function setup(ctx) {
     const baseDir = ctx?.location?.directory;
     if (typeof baseDir !== "string" || !baseDir) {
@@ -3252,10 +3525,11 @@ function createDeckPluginSetup({ createTools = createDeckTools } = {}) {
         editor.add({ ...tool, options: { namespace: "ppt", codemode: true } });
       }
     });
+    logger?.log?.(`[opencode-ppt-creator] loaded v${PLUGIN_VERSION} (namespace ppt, ${tools.length} tools) from ${baseDir}`);
   };
 }
 var plugin_default = Plugin.define({
-  id: "opencode-ppt-creator",
+  id: PLUGIN_ID,
   setup: createDeckPluginSetup()
 });
 export {

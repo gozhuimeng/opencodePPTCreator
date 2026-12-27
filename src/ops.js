@@ -59,6 +59,10 @@ function applyOne(spec, op) {
       return opSetTableCell(spec, op)
     case "set_notes":
       return opSetNotes(spec, op)
+    case "set_slide":
+      return opSetSlide(spec, op)
+    case "move_element":
+      return opMoveElement(spec, op)
     case "set_theme":
       return opSetTheme(spec, op)
     case "add_slide":
@@ -69,7 +73,7 @@ function applyOne(spec, op) {
       return opMoveSlide(spec, op)
     default:
       throw new Error(
-        `unknown op; supported: add, remove, set_text, set_geometry, set_style, set_data, set_chart_point, set_table_cell, set_notes, set_theme, add_slide, remove_slide, move_slide`,
+        `unknown op; supported: add, remove, set_text, set_geometry, set_style, set_data, set_chart_point, set_table_cell, set_notes, set_slide, move_element, set_theme, add_slide, remove_slide, move_slide`,
       )
   }
 }
@@ -243,6 +247,35 @@ function opSetTableCell(spec, op) {
   if (!Object.prototype.hasOwnProperty.call(op, "text")) throw new Error("set_table_cell needs text")
   if (!(typeof op.text === "string" || isFiniteNumber(op.text))) throw new Error("text must be a string or a finite number")
   element.rows[op.row][op.col] = op.text
+  return [element.id]
+}
+
+function opSetSlide(spec, op) {
+  const slide = findSlide(spec, op.slide)
+  const keys = ["background", "notes"].filter((key) => Object.prototype.hasOwnProperty.call(op, key))
+  if (keys.length === 0) throw new Error("set_slide needs at least one of background, notes")
+  if (Object.prototype.hasOwnProperty.call(op, "background")) {
+    if (op.background === null) delete slide.background
+    else if (typeof op.background !== "string" || op.background.length === 0) {
+      throw new Error("background must be a color token/hex string, or null to reset to the theme background")
+    } else slide.background = op.background
+  }
+  if (Object.prototype.hasOwnProperty.call(op, "notes")) {
+    if (typeof op.notes !== "string") throw new Error("notes must be a string")
+    slide.notes = op.notes
+  }
+  return [slide.id]
+}
+
+function opMoveElement(spec, op) {
+  const { slide, element } = findElement(spec, op.id)
+  const count = slide.elements.length
+  if (!Number.isInteger(op.index) || op.index < 0 || op.index >= count) {
+    throw new Error(`index must be an integer between 0 and ${count - 1} (0 = bottom layer, ${count - 1} = top layer)`)
+  }
+  if (slide.elements.indexOf(element) === op.index) return [element.id]
+  slide.elements = slide.elements.filter((e) => e.id !== element.id)
+  slide.elements.splice(op.index, 0, element)
   return [element.id]
 }
 

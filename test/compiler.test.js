@@ -75,7 +75,89 @@ test("compilePptx supports inline and file images, and pie/line chart types", as
   }
 })
 
-test("compilePptx rejects invalid specs and image paths escaping the deck directory", async () => {
+test("normalizeChartCategoryRefs converts bar multiLvlStrRef categories to strRef", async () => {
+  const dir = await makeTempDir()
+  const spec = makeBaseSpec()
+  const outPath = path.join(dir, "out", "deck.pptx")
+  await compilePptx({ spec, deckDir: dir, outPath })
+  const zip = await JSZip.loadAsync(await fs.readFile(outPath))
+  const chartFiles = Object.keys(zip.files).filter((name) => /^ppt\/charts\/chart\d+\.xml$/.test(name))
+  assert.ok(chartFiles.length >= 1)
+  for (const file of chartFiles) {
+    const xml = await zip.file(file).async("string")
+    assert.equal(xml.includes("multiLvlStrRef"), false, `${file} still has multiLvlStrRef`)
+  }
+  const barChart = await zip.file(chartFiles[0]).async("string")
+  assert.match(barChart, /<c:barChart>/)
+  assert.match(barChart, /<c:cat>\s*<c:strRef>/)
+  assert.match(barChart, /<c:strCache><c:ptCount val="4"\/>/)
+  for (const label of ["Q1", "Q2", "Q3", "Q4"]) assert.ok(barChart.includes(`<c:v>${label}</c:v>`))
+})
+
+test("compilePptx maps chart label/legend options and text spacing to OOXML", async () => {
+  const dir = await makeTempDir()
+  const spec = makeBaseSpec()
+  const chart = spec.slides[1].elements.find((e) => e.id === "s02.chart")
+  chart.chartType = "pie"
+  chart.showPercent = false
+  chart.showValue = true
+  chart.showCategoryName = true
+  chart.showSeriesName = true
+  chart.legendFontSize = 18
+  chart.dataLabelFontSize = 14
+  chart.legendColor = "accent"
+  chart.dataLabelColor = "DC2626"
+  const bullets = spec.slides[1].elements.find((e) => e.id === "s02.bullets")
+  bullets.lineSpacing = 28
+  bullets.paraSpaceBefore = 4
+  bullets.paraSpaceAfter = 12
+  spec.slides[1].elements[0].lineSpacingMultiple = 1.5
+
+  const outPath = path.join(dir, "out", "deck.pptx")
+  await compilePptx({ spec, deckDir: dir, outPath })
+  const zip = await JSZip.loadAsync(await fs.readFile(outPath))
+  const chartXmls = await Promise.all(
+    Object.keys(zip.files)
+      .filter((name) => /^ppt\/charts\/chart\d+\.xml$/.test(name))
+      .map((name) => zip.file(name).async("string")),
+  )
+  const chartXml = chartXmls.find((xml) => xml.includes("<c:pieChart>"))
+  assert.ok(chartXml, "pie chart part not found")
+  assert.match(chartXml, /<c:showVal val="1"\/>/)
+  assert.match(chartXml, /<c:showPercent val="0"\/>/)
+  assert.match(chartXml, /<c:showCatName val="1"\/>/)
+  assert.match(chartXml, /<c:showSerName val="1"\/>/)
+  assert.match(chartXml, /sz="1400"/) // dataLabelFontSize 14pt
+  assert.match(chartXml, /sz="1800"/) // legendFontSize 18pt
+  assert.ok(chartXml.includes("DC2626")) // dataLabelColor
+  assert.ok(chartXml.includes("2563EB")) // legendColor = accent
+
+  const slideFiles = Object.keys(zip.files)
+    .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+    .sort((a, b) => Number(a.match(/slide(\d+)\.xml/)[1]) - Number(b.match(/slide(\d+)\.xml/)[1]))
+  const slideXml = await zip.file(slideFiles[1]).async("string")
+  assert.match(slideXml, /<a:lnSpc><a:spcPts val="2800"\/><\/a:lnSpc>/)
+  assert.match(slideXml, /<a:spcBef><a:spcPts val="400"\/><\/a:spcBef>/)
+  assert.match(slideXml, /<a:spcAft><a:spcPts val="1200"\/><\/a:spcAft>/)
+  assert.match(slideXml, /<a:lnSpc><a:spcPct val="150000"\/><\/a:lnSpc>/) // s02.title lineSpacingMultiple 1.5
+
+  // bar/line showValue:false is respected in export
+  const dir2 = await makeTempDir()
+  const spec2 = makeBaseSpec()
+  spec2.slides[1].elements.find((e) => e.id === "s02.chart").showValue = false
+  const out2 = path.join(dir2, "out", "deck.pptx")
+  await compilePptx({ spec: spec2, deckDir: dir2, outPath: out2 })
+  const zip2 = await JSZip.loadAsync(await fs.readFile(out2))
+  const barXml = await Promise.all(
+    Object.keys(zip2.files)
+      .filter((name) => /^ppt\/charts\/chart\d+\.xml$/.test(name))
+      .map((name) => zip2.file(name).async("string")),
+  ).then((list) => list.find((xml) => xml.includes("<c:barChart>")))
+  assert.ok(barXml, "bar chart part not found")
+  assert.match(barXml, /<c:showVal val="0"\/>/)
+})
+
+test("compilePptx rejects invalid specs", async () => {
   const dir = await makeTempDir()
   const spec = makeBaseSpec()
   spec.slides[1].elements[3].x = 99

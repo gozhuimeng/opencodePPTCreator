@@ -1,6 +1,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import PptxGenJS from "pptxgenjs"
+import JSZip from "jszip"
 import { CHART_PALETTE_TOKENS, SLIDE_H, SLIDE_W } from "./constants.js"
 import { resolveColor } from "./color.js"
 import { DeckError } from "./errors.js"
@@ -38,11 +39,38 @@ export async function compilePptx({ spec, deckDir, outPath }) {
 
   await fs.mkdir(path.dirname(outPath), { recursive: true })
   await pptx.writeFile({ fileName: outPath })
+  await normalizeChartCategoryRefs(outPath)
   return { outPath, slideCount: normalized.slides.length, elementCount }
 }
 
 function baseProps(element) {
   return { x: element.x, y: element.y, w: element.w, h: element.h, objectName: element.id }
+}
+
+// PptxGenJS writes simple category labels as <c:multiLvlStrRef> for bar/line charts. Some viewers
+// (WPS / older LibreOffice / custom renderers) fail to parse that single-level wrapper and show
+// 1,2,3... instead of the labels. Convert single-level caches to the widely supported <c:strRef>.
+const MULTI_LEVEL_CAT_RE =
+  /<c:multiLvlStrRef>\s*<c:f>([\s\S]*?)<\/c:f>\s*<c:multiLvlStrCache>\s*<c:ptCount val="(\d+)"\s*\/>\s*<c:lvl>([\s\S]*?)<\/c:lvl>\s*<\/c:multiLvlStrCache>\s*<\/c:multiLvlStrRef>/g
+
+export async function normalizeChartCategoryRefs(pptxPath) {
+  const zip = await JSZip.loadAsync(await fs.readFile(pptxPath))
+  const chartFiles = Object.keys(zip.files).filter((name) => /^ppt\/charts\/chart\d+\.xml$/.test(name))
+  let changed = false
+  for (const file of chartFiles) {
+    const xml = await zip.file(file).async("string")
+    const next = xml.replace(
+      MULTI_LEVEL_CAT_RE,
+      (_match, formula, count, points) => `<c:strRef><c:f>${formula}</c:f><c:strCache><c:ptCount val="${count}"/>${points}</c:strCache></c:strRef>`,
+    )
+    if (next !== xml) {
+      zip.file(file, next)
+      changed = true
+    }
+  }
+  if (!changed) return
+  const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" })
+  await fs.writeFile(pptxPath, buffer)
 }
 
 function compileElement({ pptx, slide, element, theme, deckDir }) {
@@ -93,8 +121,13 @@ function compileText({ slide, element, theme }) {
     valign: element.valign ?? "top",
     margin: element.margin ?? 0.04,
     fit: "shrink",
-    paraSpaceAfterPt: useBullets ? 10 : 0,
   }
+  if (element.lineSpacing !== undefined) options.lineSpacing = element.lineSpacing
+  else if (element.lineSpacingMultiple !== undefined) options.lineSpacingMultiple = element.lineSpacingMultiple
+  const paraSpaceBefore = element.paraSpaceBefore ?? 0
+  const paraSpaceAfter = element.paraSpaceAfter ?? (useBullets ? 10 : 0)
+  if (paraSpaceBefore > 0) options.paraSpaceBefore = paraSpaceBefore
+  if (paraSpaceAfter > 0) options.paraSpaceAfter = paraSpaceAfter
   if (element.underline === true) options.underline = { style: "sng" }
   slide.addText(runs, options)
 }
@@ -136,23 +169,31 @@ function compileChart({ pptx, slide, element, theme }) {
   const data = [{ name: element.seriesName ?? element.id, labels: element.labels.map(String), values: element.values }]
   const palette = (element.chartColors ?? CHART_PALETTE_TOKENS).map((token) => resolveColor(token, theme))
   const isPie = element.chartType === "pie"
+  const showValue = isPie ? element.showValue === true : (element.showValue ?? true)
+  // Pie defaults to percent labels; if showValue is explicitly enabled without setting showPercent, show only values
+  // (avoids duplicate "40 40%" labels for specs that used showValue before pie supported it).
+  const showPercent = isPie ? (element.showPercent ?? (element.showValue === true ? false : true)) : false
 
   const options = {
     ...baseProps(element),
     chartColors: palette,
     showTitle: false,
     showLegend: element.showLegend ?? isPie,
-    showValue: isPie ? false : (element.showValue ?? true),
-    dataLabelColor: resolveColor("fg", theme),
-    dataLabelFontSize: 10,
+    showValue,
+    showSerName: element.showSeriesName === true,
+    dataLabelColor: resolveColor(element.dataLabelColor ?? "fg", theme),
+    dataLabelFontSize: element.dataLabelFontSize ?? 10,
     catAxisLabelColor: resolveColor("muted", theme),
     valAxisLabelColor: resolveColor("muted", theme),
     valGridLine: { style: "none" },
     catGridLine: { style: "none" },
-    legendColor: resolveColor("fg", theme),
-    legendFontSize: 10,
+    legendColor: resolveColor(element.legendColor ?? "fg", theme),
+    legendFontSize: element.legendFontSize ?? 10,
   }
-  if (isPie) options.showPercent = true
+  if (isPie) {
+    options.showPercent = showPercent
+    options.showLabel = element.showCategoryName === true
+  }
 
   slide.addChart(chartType, data, options)
 }

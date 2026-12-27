@@ -1,5 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import fs from "node:fs/promises"
+import { PLUGIN_ID, PLUGIN_VERSION } from "../src/constants.js"
 import { createDeckPluginSetup } from "../src/plugin.js"
 import { exists, makeTempDir } from "./support/helpers.js"
 
@@ -47,6 +49,18 @@ test("plugin setup registers the ppt namespace and all six tools as codemode too
   const result = JSON.parse((await init.execute({ title: "From plugin" }, {})).content)
   assert.equal(result.deckDir, "decks/main")
   assert.ok(await exists(`${dir}/decks/main/deck.json`))
+})
+
+test("plugin logs its loaded version and stays in sync with package.json", async () => {
+  const pkg = JSON.parse(await fs.readFile(new URL("../package.json", import.meta.url), "utf8"))
+  assert.equal(PLUGIN_VERSION, pkg.version)
+  assert.equal(PLUGIN_ID, "opencode-ppt-creator")
+  const dir = await makeTempDir()
+  const { ctx } = fakeContext(dir)
+  const logs = []
+  await createDeckPluginSetup({ logger: { log: (line) => logs.push(line) } })(ctx)
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], new RegExp(`\\[opencode-ppt-creator\\] loaded v${pkg.version.replace(/\./g, "\\.")} \\(namespace ppt, 6 tools\\) from `))
 })
 
 test("plugin setup fails fast without a location directory", async () => {

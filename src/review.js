@@ -106,8 +106,11 @@ button { font-family: inherit; }
 .chart-labels span.part:hover { background: rgba(37, 99, 235, 0.12); box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.65); color: #1d4ed8; }
 .chart-labels span.part-selected { background: rgba(249, 115, 22, 0.16); box-shadow: 0 0 0 2px #f97316; color: #c2410c; }
 .chart-pie { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 10px; }
-.pie-svg { height: 88%; aspect-ratio: 1 / 1; flex: 0 0 auto; max-width: 58%; overflow: visible; filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.16)); }
-.chart-pie.no-legend .pie-svg { max-width: 100%; }
+.pie-wrap { position: relative; height: 88%; aspect-ratio: 1 / 1; flex: 0 0 auto; max-width: 58%; }
+.chart-pie.no-legend .pie-wrap { max-width: 100%; }
+.pie-svg { width: 100%; height: 100%; display: block; overflow: visible; filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.16)); }
+.pie-dlabels { position: absolute; inset: 0; pointer-events: none; }
+.pie-dlabel { position: absolute; transform: translate(-50%, -50%); white-space: nowrap; line-height: 1.1; text-align: center; }
 .pie-svg path.part:hover { stroke: #2563eb; stroke-opacity: 0.95; stroke-width: 2.4px; }
 .pie-svg path.part-selected { stroke: #f97316; stroke-opacity: 1; stroke-width: 3.6px; }
 .pie-svg circle.part-selected { stroke: #f97316; stroke-width: 3.6px; }
@@ -211,6 +214,7 @@ export function generateReviewHtml(spec, annotationsDoc, { assetBase = "../" } =
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>${escapeHtml(title)}</title>
 <style>${STYLES}</style>
 </head>

@@ -227,15 +227,20 @@ function renderTextElement(element, theme, defs, resolveFont) {
   const bullet = element.bullet === true
   const contentW = Math.max(1, w - 2 * margin)
   const contentH = Math.max(1, h - 2 * margin)
-  const lineHeight = fontPx * 1.25
-  const paraGap = bullet ? 10 * PT_PX : 0
+  const lineHeight =
+    element.lineSpacing !== undefined
+      ? element.lineSpacing * PT_PX
+      : element.lineSpacingMultiple !== undefined
+        ? fontPx * element.lineSpacingMultiple
+        : fontPx * 1.25
+  const paraGap = ((element.paraSpaceBefore ?? 0) + (element.paraSpaceAfter ?? (bullet ? 10 : 0))) * PT_PX
   const bulletIndent = bullet ? fontPx * 1.0 : 0
   const lines = Array.isArray(element.text) ? element.text : [element.text]
 
   const arranged = []
   let cursor = 0
   lines.forEach((sourceLine, index) => {
-    if (index > 0 && bullet) cursor += paraGap
+    if (index > 0 && paraGap > 0) cursor += paraGap
     const usable = bullet ? contentW - bulletIndent : contentW
     const wrapped = wrapText(sourceLine, fontPx, usable, bold)
     wrapped.forEach((text, lineIndex) => {
@@ -367,7 +372,10 @@ function renderChartElement(element, theme, defs, resolveFont) {
   const values = element.values
   const font = resolveFont ? resolveFont({}) : fontStack(theme, {})
   const axisColor = textColor(theme, "muted")
-  const valueColor = textColor(theme, "fg")
+  const dataLabelColor = textColor(theme, element.dataLabelColor ?? "fg")
+  const dataLabelFontPx = (element.dataLabelFontSize ?? 10) * PT_PX
+  const legendFontPx = (element.legendFontSize ?? 10) * PT_PX
+  const legendTextColor = resolveColor(element.legendColor ?? "fg", theme)
   const border = `#${resolveColor(theme.border ? "border" : "muted", theme)}`
   const clipId = `clip-${safeId(element.id)}`
   defs.push(clipDef(clipId, x, y, w, h))
@@ -381,10 +389,25 @@ function renderChartElement(element, theme, defs, resolveFont) {
     const radius = Math.max(4, Math.min(pieBoxW, h) * 0.44)
     const cx = x + pieBoxW / 2
     const cy = y + h / 2
+    const showValue = element.showValue === true
+    const showPercent = element.showPercent !== undefined ? element.showPercent === true : element.showValue !== true
+    const showCategory = element.showCategoryName === true
+    const showSeries = element.showSeriesName === true && typeof element.seriesName === "string" && element.seriesName.length > 0
+    const dataLabels = []
+    const makeLabel = (value, index) => {
+      const pieces = []
+      if (showSeries) pieces.push(element.seriesName)
+      if (showCategory) pieces.push(labels[index] ?? "")
+      if (showValue) pieces.push(String(value))
+      if (showPercent && total > 0) pieces.push(`${Math.round((Math.max(0, value) / total) * 100)}%`)
+      return pieces.filter((piece) => piece !== "").join(" ")
+    }
     if (total <= 0) {
       parts.push(textLineSvg({ text: "no data", x: cx, y: cy, fontPx: 14, fill: axisColor, anchor: "middle", font }))
     } else if (values.length === 1) {
       parts.push(`<circle cx="${num(cx)}" cy="${num(cy)}" r="${num(radius)}" fill="${palette[0]}"/>`)
+      const label = makeLabel(values[0], 0)
+      if (label) dataLabels.push({ x: cx, y: cy + dataLabelFontPx * 0.35, text: label })
     } else {
       let angle = -Math.PI / 2
       values.forEach((value, i) => {
@@ -400,12 +423,23 @@ function renderChartElement(element, theme, defs, resolveFont) {
         parts.push(
           `<path d="M ${num(cx)} ${num(cy)} L ${num(x0)} ${num(y0)} A ${num(radius)} ${num(radius)} 0 ${large} 1 ${num(x1)} ${num(y1)} Z" fill="${palette[i % palette.length]}" stroke="${num(1)}" stroke-opacity="0.35"/>`,
         )
+        const label = makeLabel(value, i)
+        if (label) {
+          const mid = a0 + slice / 2
+          dataLabels.push({
+            x: cx + radius * 0.62 * Math.cos(mid),
+            y: cy + radius * 0.62 * Math.sin(mid) + dataLabelFontPx * 0.35,
+            text: label,
+          })
+        }
         angle = a1
       })
     }
+    for (const label of dataLabels) {
+      parts.push(textLineSvg({ text: label.text, x: label.x, y: label.y, fontPx: dataLabelFontPx, fill: dataLabelColor, anchor: "middle", font }))
+    }
     if (showLegend) {
-      const legendColor = resolveColor("fg", theme)
-      parts.push(chartLegend(labels, palette, { x: x + pieBoxW + 8, cy: y + h / 2, textColor: legendColor }, 12, font))
+      parts.push(chartLegend(labels, palette, { x: x + pieBoxW + 8, cy: y + h / 2, textColor: legendTextColor }, legendFontPx, font))
     }
     return `<g clip-path="url(#${clipId})">${parts.join("")}</g>`
   }
@@ -420,9 +454,11 @@ function renderChartElement(element, theme, defs, resolveFont) {
   const plotW = Math.max(1, plotRight - plotX)
   const plotH = Math.max(1, plotBottom - plotTop)
   const labelFont = Math.max(10, Math.min(13, h * 0.085))
+  const valueColor = dataLabelColor
   parts.push(`<line x1="${num(plotX)}" y1="${num(plotBottom)}" x2="${num(plotRight)}" y2="${num(plotBottom)}" stroke="${border}" stroke-width="1"/>`)
 
   const labelY = plotBottom + labelFont + 4
+  const showValue = element.showValue ?? true
   if (element.chartType === "line") {
     const min = Math.min(...values)
     const max = Math.max(...values)
@@ -437,8 +473,20 @@ function renderChartElement(element, theme, defs, resolveFont) {
     parts.push(`<polyline points="${poly}" fill="none" stroke="${palette[0]}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`)
     points.forEach((p, i) => {
       parts.push(`<circle cx="${num(p.px)}" cy="${num(p.py)}" r="3.2" fill="${palette[0]}"/>`)
-      const short = String(p.value).length > 7 ? String(p.value).slice(0, 6) + "…" : String(p.value)
-      parts.push(textLineSvg({ text: short, x: p.px, y: Math.max(y + labelFont, p.py - 8), fontPx: labelFont, fill: valueColor, anchor: "middle", font }))
+      if (showValue) {
+        const short = String(p.value).length > 7 ? String(p.value).slice(0, 6) + "…" : String(p.value)
+        parts.push(
+          textLineSvg({
+            text: short,
+            x: p.px,
+            y: Math.max(y + dataLabelFontPx, p.py - dataLabelFontPx * 0.65),
+            fontPx: dataLabelFontPx,
+            fill: valueColor,
+            anchor: "middle",
+            font,
+          }),
+        )
+      }
       const label = labels[i] ?? ""
       parts.push(textLineSvg({ text: label.length > 10 ? label.slice(0, 9) + "…" : label, x: p.px, y: labelY, fontPx: labelFont, fill: axisColor, anchor: "middle", font }))
     })
@@ -454,9 +502,22 @@ function renderChartElement(element, theme, defs, resolveFont) {
     const height = Math.max(1, (Math.max(0, value) / scaleMax) * plotH)
     const barX = plotX + slotW * i + (slotW - barW) / 2
     const barY = plotBottom - height
-    parts.push(`<rect x="${num(barX)}" y="${num(barY)}" width="${num(barW)}" height="${num(height)}" fill="${palette[0]}" rx="1.5"/>`)
-    const short = String(value).length > 7 ? String(value).slice(0, 6) + "…" : String(value)
-    parts.push(textLineSvg({ text: short, x: barX + barW / 2, y: Math.max(y + labelFont, barY - 5), fontPx: labelFont, fill: valueColor, anchor: "middle", font }))
+    // PptxGenJS colors single-series bars point-by-point from chartColors (dPt per bar), so match that in previews.
+    parts.push(`<rect x="${num(barX)}" y="${num(barY)}" width="${num(barW)}" height="${num(height)}" fill="${palette[i % palette.length]}" rx="1.5"/>`)
+    if (showValue) {
+      const short = String(value).length > 7 ? String(value).slice(0, 6) + "…" : String(value)
+      parts.push(
+        textLineSvg({
+          text: short,
+          x: barX + barW / 2,
+          y: Math.max(y + dataLabelFontPx, barY - dataLabelFontPx * 0.35),
+          fontPx: dataLabelFontPx,
+          fill: valueColor,
+          anchor: "middle",
+          font,
+        }),
+      )
+    }
     const label = labels[i] ?? ""
     parts.push(textLineSvg({ text: label.length > 10 ? label.slice(0, 9) + "…" : label, x: plotX + slotW * i + slotW / 2, y: labelY, fontPx: labelFont, fill: axisColor, anchor: "middle", font }))
   })

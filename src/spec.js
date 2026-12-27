@@ -19,19 +19,47 @@ const VALIGN_SET = new Set(["top", "middle", "bottom"])
 
 /** Keys that set_style is allowed to change, per element type. */
 export const STYLE_KEYS = Object.freeze({
-  text: ["fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace"],
+  text: ["fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace", "lineSpacing", "lineSpacingMultiple", "paraSpaceBefore", "paraSpaceAfter"],
   rect: ["fill", "line", "lineWidth", "transparency"],
   table: ["fontSize", "color", "fill", "headerFill", "headerColor"],
-  chart: ["chartType", "seriesName", "showLegend", "showValue", "chartColors"],
+  chart: [
+    "chartType",
+    "seriesName",
+    "showLegend",
+    "showValue",
+    "showPercent",
+    "showCategoryName",
+    "showSeriesName",
+    "chartColors",
+    "legendFontSize",
+    "dataLabelFontSize",
+    "legendColor",
+    "dataLabelColor",
+  ],
   image: ["alt"],
 })
 
 const COMMON_ELEMENT_KEYS = ["id", "type", "role", "x", "y", "w", "h"]
 const TYPE_KEYS = {
-  text: ["text", "fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace"],
+  text: ["text", "fontSize", "bold", "italic", "underline", "color", "align", "valign", "bullet", "margin", "fontFace", "lineSpacing", "lineSpacingMultiple", "paraSpaceBefore", "paraSpaceAfter"],
   rect: ["fill", "line", "lineWidth", "transparency"],
   table: ["rows", "colW", "rowH", "fontSize", "color", "fill", "headerFill", "headerColor"],
-  chart: ["chartType", "labels", "values", "seriesName", "showLegend", "showValue", "chartColors"],
+  chart: [
+    "chartType",
+    "labels",
+    "values",
+    "seriesName",
+    "showLegend",
+    "showValue",
+    "showPercent",
+    "showCategoryName",
+    "showSeriesName",
+    "chartColors",
+    "legendFontSize",
+    "dataLabelFontSize",
+    "legendColor",
+    "dataLabelColor",
+  ],
   image: ["path", "data", "alt"],
 }
 const ALLOWED_ELEMENT_KEYS = Object.fromEntries(
@@ -215,6 +243,13 @@ function validateElement(el, path, errors, theme, elementIds) {
     if (!textOk) errors.push(`${path}.text${label}: must be a non-empty string or a non-empty array of non-empty strings`)
     checkNumberRange("fontSize", el.fontSize, 6, 144)
     checkNumberRange("margin", el.margin, 0, 1)
+    checkNumberRange("lineSpacing", el.lineSpacing, 1, 400)
+    checkNumberRange("lineSpacingMultiple", el.lineSpacingMultiple, 0.5, 5)
+    checkNumberRange("paraSpaceBefore", el.paraSpaceBefore, 0, 200)
+    checkNumberRange("paraSpaceAfter", el.paraSpaceAfter, 0, 200)
+    if (el.lineSpacing !== undefined && el.lineSpacingMultiple !== undefined) {
+      errors.push(`${path}${label}: use either lineSpacing (points) or lineSpacingMultiple (multiplier), not both`)
+    }
     checkColor("color", el.color)
     checkBool("bold", el.bold)
     checkBool("italic", el.italic)
@@ -233,7 +268,7 @@ function validateElement(el, path, errors, theme, elementIds) {
   } else if (el.type === "table") {
     validateTable(el, path, label, errors, theme, checkColor, checkNumberRange)
   } else if (el.type === "chart") {
-    validateChart(el, path, label, errors, theme, checkColor, checkBool)
+    validateChart(el, path, label, errors, theme, checkColor, checkBool, checkNumberRange)
   } else if (el.type === "image") {
     const hasPath = el.path !== undefined
     const hasData = el.data !== undefined
@@ -289,7 +324,7 @@ function validateTable(el, path, label, errors, theme, checkColor, checkNumberRa
   checkColor("headerColor", el.headerColor)
 }
 
-function validateChart(el, path, label, errors, theme, checkColor, checkBool) {
+function validateChart(el, path, label, errors, theme, checkColor, checkBool, checkNumberRange) {
   if (!CHART_TYPE_SET.has(el.chartType)) errors.push(`${path}.chartType${label}: must be one of ${CHART_TYPES.join(", ")}`)
   const labelsOk = Array.isArray(el.labels) && el.labels.length > 0 && el.labels.every((v) => typeof v === "string" || isFiniteNumber(v))
   const valuesOk = Array.isArray(el.values) && el.values.length > 0 && el.values.every(isFiniteNumber)
@@ -303,6 +338,13 @@ function validateChart(el, path, label, errors, theme, checkColor, checkBool) {
   }
   checkBool("showLegend", el.showLegend)
   checkBool("showValue", el.showValue)
+  checkBool("showPercent", el.showPercent)
+  checkBool("showCategoryName", el.showCategoryName)
+  checkBool("showSeriesName", el.showSeriesName)
+  checkNumberRange("legendFontSize", el.legendFontSize, 6, 72)
+  checkNumberRange("dataLabelFontSize", el.dataLabelFontSize, 6, 72)
+  checkColor("legendColor", el.legendColor)
+  checkColor("dataLabelColor", el.dataLabelColor)
   if (el.chartColors !== undefined) {
     if (!Array.isArray(el.chartColors) || el.chartColors.length === 0 || el.chartColors.length > 8) {
       errors.push(`${path}.chartColors${label}: must be an array of 1-8 colors`)
