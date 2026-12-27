@@ -2,7 +2,7 @@
 
 OpenCode V2 插件：用结构化的 `deck.json` 创建、编辑和评审原生可编辑的 PowerPoint（`.pptx`）。模型通过插件工具批量建稿改稿并截取单页 PNG 做视觉检查；开发者在本地评审页点选元素或子目标写批注，模型读取后批量落实并重新生成输出。
 
-npm：[`@zephyr.m/opencode-ppt-creator`](https://www.npmjs.com/package/@zephyr.m/opencode-ppt-creator)
+npm：[`@zephyr.m/opencode-ppt-creator`](https://www.npmjs.com/package/@zephyr.m/opencode-ppt-creator) · GitHub：[gozhuimeng/opencodePPTCreator](https://github.com/gozhuimeng/opencodePPTCreator)
 
 ## 功能
 

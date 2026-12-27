@@ -81,7 +81,7 @@ test("full workflow: init, apply, inspect, annotate, batch resolve, render", asy
   assert.match(buildInfo.revision, /^[0-9a-f]{10}$/)
   assert.equal(buildInfo.revision, applied.revision)
   assert.ok(buildInfo.builtAt)
-  assert.equal(buildInfo.pluginVersion, "0.0.1")
+  assert.equal(buildInfo.pluginVersion, "0.1.0")
   assert.ok((await fs.readFile(paths.reviewPath, "utf8")).includes('"buildInfo":{"revision"'))
   assert.equal(JSON.parse(await fs.readFile(paths.specPath, "utf8")).slides.length, 2)
 
