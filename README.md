@@ -280,6 +280,7 @@ opencode-ppt --help
 - 尚未实现 PowerPoint 原生批注（classic comments）写入/读取；批注队列以 `annotations.json` 为准。
 - 无实时协同/鉴权；评审服务仅本机使用。静态 `review.html` 是快照，离线新增批注需“下载批注 JSON”手动覆盖，推荐用本地评审服务自动写回。
 - `part` 使用 0-based 索引寻址，若后续 `set_data` 重排/删减了标签或行列，已有批注的索引会跟随当前数组位置，不保证仍指向批注时的同一数据点。
+- **OpenCode 文件查看器缓存同路径非文本文件（平台限制，短期不修复，后续再考虑方案）**：实测通过 OpenCode 的文件查看器插件验证时，`out/deck.pptx`、`out/snapshots/*.png`、`out/review.html`、`out/deck.pdf` 等非文本文件被重新生成并覆盖同一路径后，查看器再次打开**同一路径**仍可能显示旧内容（文本文件不受影响）。这是查看器按路径缓存的行为，不代表磁盘上的文件未更新；请以 `out/build.json` 的 `revision`、PPTX subject 元数据、评审页顶栏的 `rev` 为准。当前临时绕过：用 PowerPoint / WPS / 浏览器 / 系统看图工具等外部程序直接打开，或把产物复制为带 rev 的新文件名后再用查看器打开。后续可评估“输出带 revision 的副本（如 `out/history/deck-<rev>.pptx`、`snapshots/<slide>-<rev>.png`）/ 提供另存为新文件名的辅助脚本”等方案，目前尚未实现。
 
 ---
 

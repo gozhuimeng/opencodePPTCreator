@@ -42,6 +42,7 @@
 ### Remaining (not in this round)
 
 - 真实模型在 OpenCode 内的完整对话调用、真实 Windows/macOS 机器 E2E、LibreOffice PDF 转换、npm 发布仍未验证。
+- 已知平台限制（暂不修复）：OpenCode 文件查看器会按同一路径缓存非文本文件（pptx/png/pdf/html 等），重新生成覆盖后再次打开同一路径可能看到旧内容；需用外部程序打开，或复制为带 rev 的新文件名验证（`out/build.json` / PPTX subject / 评审页顶栏的 `rev` 可用来确认真实版本）。后续再评估输出带 revision 的历史副本或辅助另存脚本。
 - 图表仍为单系列 bar/line/pie，不支持 `dataLabelPosition`、多系列/组合图/散点/面积图。
 - 图片样式编辑、文本框富文本/字距/旋转、表格合并单元格、PPTX 模板套用等仍未实现。
 
