@@ -34,7 +34,7 @@
 
 - 工具说明（`ppt_apply` / `ppt_annotations`）补充新 ops、`part` 约定、图表/文本新字段与图层顺序规则；`ppt_apply` 描述明确“背景矩形放在前景文字之前”。
 - 插件版本常量 `PLUGIN_VERSION` 由单测与 `package.json` 对齐，避免文档/版本漂移。
-- 文档结构：`README.md` 精简为项目入口（简介、功能、环境要求、快速开始、文档索引）；详细内容拆分到 `docs/guide.md`、`docs/review.md`、`docs/cli.md`、`docs/development.md`。npm 包 `files` 改为显式列出这四份公开文档，确保 `docs/local/` 私有笔记不会进入发布包。
+- 文档结构：`README.md` 精简为项目入口（简介、功能、环境要求、快速开始、文档索引）；详细内容拆分到 `docs/guide.md`、`docs/review.md`、`docs/cli.md`、`docs/development.md`。npm 包 `files` 显式列出这四份公开文档。
 - 测试：单元/集成测试 40 → 55 项；浏览器交互检查共 76 项（43 项评审页/子目标/缩放 + 33 项图表一致性/数值轴/文本间距/自动刷新/新 ops/同步 rev 过期提示），全部通过。
 - `set_style` 目标方式校验：`id` / `ids` / `selector` 必须且只能提供一个，多个同时提供时明确报错（修复 `id` + `ids` 同时出现时静默优先 `id` 的问题）。
 - 快照折线图首尾分类标签改为向内对齐（首个默认左对齐、末尾右对齐），避免在元素边界被裁剪。
@@ -49,12 +49,12 @@
 - Deck Spec（`deck.json`）与校验：浅色商务默认主题、主题 token、`text` / `rect` / `table` / `chart`（bar/line/pie）/ `image` 元素、严格字段与边界校验、Windows 保留名校验。
 - 批量原子编辑 ops：`add`、`remove`、`set_text`、`set_geometry`、`set_style`（支持 `id` / `ids` / `selector`）、`set_data`、`set_notes`、`set_theme`、`add_slide`、`remove_slide`、`move_slide`；支持 `dryRun`。
 - PptxGenJS 4.0.1 编译为原生可编辑 PPTX：元素 `objectName` 即元素 ID，支持演讲者备注、原生表格与图表、内嵌/文件图片。
-- 单页截图 `ppt_snapshot`：spec → SVG → `@resvg/resvg-js` PNG（默认 1920×1080，`scale` 0.5–3），带跨平台字体探测与选择。
+- 单页截图 `ppt_snapshot`：spec → SVG → `@resvg/resvg-js` PNG（默认 1920×1080，`scale` 0.5–3），带系统字体探测与选择。
 - 评审页与本地 HTTP 服务（`opencode-ppt review`）：点选元素/整页批注、快捷标签、未解决角标、解决/刷新、静态 `review.html` 回退；“已连接本地服务”模式自动写回 `annotations.json` 并同步静态页。
 - 批注工具与队列：`list` / `add` / `reply` / `resolve` / `delete`，支持元素级与整页级、`change_request` / `question` / `note`。
 - CLI：`opencode-ppt init / build / review`；`build --pdf` 在系统存在 LibreOffice 时可选生成 PDF，否则返回 warning。
-- 跨平台适配：纯 Node 核心（无 shell 依赖）、Windows 保留名/路径校验、字体探测与回退、`pathToFileURL` LibreOffice profile、输出文件被占用时的错误提示。
-- 面向模型的自包含工具说明（坐标/颜色/元素字段/全部 ops/批注流程）、中文 `README.md`、`LICENSE`（MIT）、`examples/demo` 三页示例 deck、`.test-backups/` 本地备份（已 gitignore）。
+- 基础工程处理：纯 Node 核心（无 shell 依赖）、Windows 保留名/路径校验、字体探测与回退、`pathToFileURL` LibreOffice profile、输出文件被占用时的错误提示。
+- 面向模型的自包含工具说明（坐标/颜色/元素字段/全部 ops/批注流程）、中文 `README.md`、`LICENSE`（MIT）、`examples/demo` 三页示例 deck。
 
 ### Verified
 
